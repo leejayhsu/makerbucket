@@ -64,6 +64,7 @@ type MetadataChange = Partial<Pick<ModelMetadata, "title" | "notes" | "tags">> &
 type ModelSummary = {
   id: string;
   title: string;
+  favorite: boolean;
   file_count: number;
   preview_file: ModelFile | null;
   preview_image_id: number | null;
@@ -372,7 +373,7 @@ function FilterForm({
   );
 }
 
-type FavoriteResult = { confirmed: number; total: number };
+type FavoriteResult = { favorite: boolean; failed: Set<string>; total: number };
 type BulkEdit = "category" | "tags";
 
 function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number }) {
@@ -394,11 +395,16 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
   const query = libraryParams({ ...filters, page });
   query.delete("tag");
   if (tags.length) query.set("tags", tags.join(","));
-  const { data, error } = useResource<ModelPage>(`/api/models?${query}`, version);
+  const { data, error, setData } = useResource<ModelPage>(`/api/models?${query}`, version);
   const selectedModels =
     selection && selection !== "batch"
       ? (data?.models.filter((model) => selection.has(model.id)) ?? [])
       : [];
+  // A failed response can still have changed the model, so retry the same update after refresh.
+  const favoriteRetry = favoriteResult?.failed.size ? favoriteResult : undefined;
+  const allSelectedFavorites =
+    selectedModels.length > 0 && selectedModels.every((model) => model.favorite);
+  const favorite = favoriteRetry?.favorite ?? !allSelectedFavorites;
   const isFiltered = Boolean(search || tags.length || category);
   const filterCount = tags.length + Number(Boolean(category)) + Number(favorites);
   const selectedCategory = category
@@ -408,23 +414,30 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
       })
     : null;
 
-  async function addToFavorites() {
-    if (savingFavorites || !selectedModels.length) return;
+  async function saveFavorites() {
+    const ids = favoriteRetry ? [...favoriteRetry.failed] : selectedModels.map(({ id }) => id);
+    if (savingFavorites || !ids.length) return;
     setSavingFavorites(true);
-    setFavoriteResult(undefined);
     const failed = new Set<string>();
-    for (const { id } of selectedModels) {
+    for (const id of ids) {
       try {
-        await updateFavorite(id, true);
+        await updateFavorite(id, favorite);
       } catch {
         failed.add(id);
       }
     }
+    setData(
+      (current) =>
+        current && {
+          ...current,
+          models: current.models.flatMap((model) => {
+            if (!ids.includes(model.id) || failed.has(model.id)) return [model];
+            return favorites && !favorite ? [] : [{ ...model, favorite }];
+          }),
+        },
+    );
     setSelection(failed);
-    setFavoriteResult({
-      confirmed: selectedModels.length - failed.size,
-      total: selectedModels.length,
-    });
+    setFavoriteResult({ favorite, failed, total: ids.length });
     setVersion((current) => current + 1);
     setSavingFavorites(false);
   }
@@ -553,9 +566,10 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
             <BulkModelActions
               models={selectedModels}
               canOrganize={organization?.enabled === true}
+              favorite={favorite}
               savingFavorites={savingFavorites}
               favoriteResult={favoriteResult}
-              onFavorite={() => void addToFavorites()}
+              onFavorite={() => void saveFavorites()}
               bulkEdit={bulkEdit}
               onBulkEdit={setBulkEdit}
               onBulkEditSaved={() => {
@@ -612,6 +626,7 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
                             if (event.target.checked) next.add(model.id);
                             else next.delete(model.id);
                             setSelection(next);
+                            setFavoriteResult(undefined);
                           }}
                         />
                         Select
@@ -1612,6 +1627,7 @@ function BulkTagAddition({
 function BulkModelActions({
   models,
   canOrganize,
+  favorite,
   savingFavorites,
   favoriteResult,
   onFavorite,
@@ -1624,6 +1640,7 @@ function BulkModelActions({
 }: {
   models: OrganizationTarget[];
   canOrganize: boolean;
+  favorite: boolean;
   savingFavorites: boolean;
   favoriteResult: FavoriteResult | undefined;
   onFavorite: () => void;
@@ -1642,7 +1659,8 @@ function BulkModelActions({
   const batchHeading = useRef<HTMLHeadingElement>(null);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const selecting = entries.length === 0;
-  const favoriteFailures = favoriteResult ? favoriteResult.total - favoriteResult.confirmed : 0;
+  const favoriteFailures = favoriteResult?.failed.size ?? 0;
+  const favoriteLabel = favorite ? "Add to Favorites" : "Remove from Favorites";
   useEffect(() => () => runController.current?.abort(), []);
   useEffect(() => batchHeading.current?.focus(), [selecting, bulkEdit]);
   useEffect(() => {
@@ -1739,16 +1757,20 @@ function BulkModelActions({
         <>
           <p role="status">
             {savingFavorites
-              ? "Adding to Favorites…"
+              ? favorite
+                ? "Adding to Favorites…"
+                : "Removing from Favorites…"
               : `${models.length} of ${maxModelSelection} selected`}
           </p>
           <div className="part-actions">
             <Button
               type="button"
               icon={HeartIcon}
-              tooltip="Add to Favorites"
-              aria-label="Add to Favorites"
-              disabled={savingFavorites || !models.length}
+              iconVariant={favorite ? "outline" : "solid"}
+              color={favorite ? undefined : "red"}
+              tooltip={favoriteLabel}
+              aria-label={favoriteLabel}
+              disabled={savingFavorites || (!models.length && !favoriteFailures)}
               onClick={() => {
                 setEditResult("");
                 onFavorite();
@@ -1798,13 +1820,13 @@ function BulkModelActions({
               Cancel selection
             </Button>
           </div>
-          {favoriteResult && (
+          {favoriteResult && !savingFavorites && (
             <p
               className={favoriteFailures ? "error" : undefined}
               role={favoriteFailures ? "alert" : "status"}
             >
-              Favorites confirmed for {favoriteResult.confirmed} of {favoriteResult.total} selected
-              models.
+              {favoriteResult.favorite ? "Favorites confirmed" : "Removed from Favorites"} for{" "}
+              {favoriteResult.total - favoriteFailures} of {favoriteResult.total} selected models.
               {favoriteFailures > 0 &&
                 ` ${favoriteFailures} ${favoriteFailures === 1 ? "update" : "updates"} failed.`}
             </p>

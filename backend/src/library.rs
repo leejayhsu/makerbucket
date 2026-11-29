@@ -199,6 +199,7 @@ impl From<MultipartError> for ApiError {
 pub struct ModelSummary {
     id: String,
     title: String,
+    favorite: bool,
     file_count: i64,
     #[sqlx(json)]
     preview_file: Option<ModelFile>,
@@ -650,7 +651,7 @@ pub async fn list(
         ModelSort::NameDesc => "m.title COLLATE NATURAL_NAME DESC, m.id DESC",
     };
     let statement = format!(
-        "SELECT m.id, m.title, (SELECT COUNT(*) FROM files WHERE model_id = m.id) AS file_count,
+        "SELECT m.id, m.title, m.favorite, (SELECT COUNT(*) FROM files WHERE model_id = m.id) AS file_count,
              COALESCE((
                  SELECT json_object('id', f.id, 'name', f.name, 'size', f.size)
                  FROM files f WHERE f.model_id = m.id AND (

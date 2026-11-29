@@ -8,7 +8,7 @@ Name sorting compares digits by numeric value: `Part 2` comes before `Part 10` i
 
 On a model page, use **Download all as ZIP** to save all parts and attachments together with their original bytes. The archive uses a flat file list and adds numbers before the extension when names would collide. Individual downloads are still available.
 
-Select the heart on a model page to add or remove a shared favorite. In the library, choose **Select models**, tick up to eight on the current page, then choose the **Add to Favorites** heart. In the model library, open **Filters** to show only favorites, choose a category, or select tags. Models must have all selected tags. Open search with the magnifying glass in the header. You can bookmark the library with its search, filters, and sort settings.
+Select the heart on a model page to add or remove a shared favorite. In the library, choose **Select models** and tick up to eight on the current page. The heart offers **Remove from Favorites** when every selected model is a favorite, and **Add to Favorites** otherwise. If some updates fail, use the heart again to retry those updates. In the model library, open **Filters** to show only favorites, choose a category, or select tags. Removing favorites from that view refreshes the list. Models must have all selected tags. Open search with the magnifying glass in the header. You can bookmark the library with its search, filters, and sort settings.
 
 Use the pencil next to the model title to rename it, then click Save or press Enter. Notes save after one second of inactivity, and tag and category changes save as soon as you select or remove them.
 
