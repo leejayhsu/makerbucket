@@ -77,10 +77,11 @@
     padding: 0.45rem 0.6rem;
   }
   .text-link {
-    text-decoration: underline;
-    text-underline-offset: 0.18em;
     color: #14665a;
     font-weight: 600;
+  }
+  .text-link:hover {
+    color: #0d463e;
   }
   .model-list {
     display: grid;
@@ -102,7 +103,6 @@
     border-color: #70a59d;
   }
   .model-row:hover {
-    text-decoration: underline;
     background: #f8fcfb;
   }
   .model-title {
@@ -146,7 +146,7 @@
     overflow-wrap: anywhere;
   }
   .tag-link:hover {
-    text-decoration: underline;
+    filter: brightness(0.93);
   }
   .tag-filter {
     margin-block-end: 0.85rem;
