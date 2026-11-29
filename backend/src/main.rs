@@ -5,7 +5,7 @@ use axum::{
     Json, Router,
     extract::DefaultBodyLimit,
     handler::Handler,
-    routing::{delete, get, get_service, post},
+    routing::{delete, get, get_service, post, put},
 };
 use library::{AppState, organization, tag_merge};
 use serde::Serialize;
@@ -61,6 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .patch(library::update_metadata)
                 .delete(library::delete_model),
         )
+        .route("/models/{id}/favorite", put(library::set_favorite))
         .route(
             "/models/{id}/files",
             post(library::append_files.layer(upload_limit)),

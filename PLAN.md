@@ -41,6 +41,7 @@ Goal: run a lightweight 3D-print model library on the existing homeserver. A fam
 - [x] Manage the shared tag catalog and autocomplete existing tags when assigning them to a model.
 - [x] Add categories; let users manage them without AI and search or filter by them, including browsing uncategorized models.
 - [x] Sort the library by name or date added while preserving search and filters through pagination.
+- [x] Mark shared model favorites and browse them with the existing library search, filters, and sorting.
 
 ### 3. Add thumbnails and interactive previews
 

@@ -18,7 +18,7 @@ type ModelMetadata = {
   tags: string[];
   category: Category | null;
 };
-type Model = ModelMetadata & { files: ModelFile[] };
+type Model = ModelMetadata & { favorite: boolean; files: ModelFile[] };
 type ModelSummary = {
   id: string;
   title: string;
@@ -46,12 +46,20 @@ function currentPage(params: URLSearchParams) {
   return Number.isSafeInteger(page) && page > 0 && page <= 0xffffffff ? page : 0;
 }
 
-function libraryUrl({ search = "", tag = "", category = "", sort = "newest", page = 0 } = {}) {
+function libraryUrl({
+  search = "",
+  tag = "",
+  category = "",
+  sort = "newest",
+  favorites = false,
+  page = 0,
+} = {}) {
   const params = new URLSearchParams();
   if (search) params.set("q", search);
   if (tag) params.set("tag", tag);
   if (category) params.set("category", category);
   if (sort !== "newest") params.set("sort", sort);
+  if (favorites) params.set("favorites", "true");
   if (page) params.set("page", String(page));
   return params.size ? `/?${params}` : "/";
 }
@@ -204,7 +212,8 @@ function LibraryPage() {
       : "";
   const sortParam = params.get("sort") ?? "";
   const sort = Object.hasOwn(sortOptions, sortParam) ? sortParam : "newest";
-  const filters = { search, tag, category, sort };
+  const favorites = params.get("favorites") === "true";
+  const filters = { search, tag, category, sort, favorites };
   const page = currentPage(params);
   const { data: activeCategory, error: categoryError } = useResource<Category>(
     category && category !== "0" ? `/api/categories/${category}` : null,
@@ -214,6 +223,7 @@ function LibraryPage() {
       q: search,
       tag,
       ...(category && { category }),
+      ...(favorites && { favorites: "true" }),
       sort,
       page: String(page),
     })}`,
@@ -224,8 +234,15 @@ function LibraryPage() {
     <>
       <div className="page-heading">
         <p className="eyebrow">Shared workspace</p>
-        <h1>Model library</h1>
-        <p>Find, preview, and download your family’s 3D print files.</p>
+        <h1>{favorites ? "Favorites" : "Model library"}</h1>
+        <p>
+          {favorites
+            ? "Browse your household’s favorite models."
+            : "Find, preview, and download your family’s 3D print files."}
+        </p>
+        <a className="text-link" href={libraryUrl({ ...filters, favorites: !favorites })}>
+          {favorites ? "Show all models" : "Favorites"}
+        </a>
       </div>
       <div className="columns">
         <section aria-label="Models">
@@ -240,6 +257,7 @@ function LibraryPage() {
             />
             {tag && <input type="hidden" name="tag" value={tag} />}
             {category && <input type="hidden" name="category" value={category} />}
+            {favorites && <input type="hidden" name="favorites" value="true" />}
             <select
               aria-label="Sort models"
               className="sort-select"
@@ -291,12 +309,22 @@ function LibraryPage() {
             <>
               {data.models.length === 0 && (
                 <div className="panel empty">
-                  <h2>{isFiltered || page > 0 ? "No matching models" : "Your library is empty"}</h2>
-                  <p>
-                    {isFiltered
-                      ? "Try a different search term or clear the filter."
-                      : page === 0 && "Upload a model file to see it here."}
-                  </p>
+                  {isFiltered || page > 0 ? (
+                    <>
+                      <h2>No matching models</h2>
+                      {isFiltered && <p>Try a different search term or clear a filter.</p>}
+                    </>
+                  ) : favorites ? (
+                    <>
+                      <h2>No favorites yet</h2>
+                      <p>Open a model and choose Add to favorites to see it here.</p>
+                    </>
+                  ) : (
+                    <>
+                      <h2>Your library is empty</h2>
+                      <p>Upload a model file to see it here.</p>
+                    </>
+                  )}
                 </div>
               )}
               <ul className="model-list">
@@ -1430,6 +1458,8 @@ function AppendFiles({
 
 function ModelPage({ id }: { id: string }) {
   const { data, error, setData } = useResource<Model>(`/api/models/${id}`);
+  const [savingFavorite, setSavingFavorite] = useState(false);
+  const [favoriteError, setFavoriteError] = useState("");
   const [selected, setSelected] = useState<number>();
   const [fileChange, setFileChange] = useState<"append" | number>();
   const [fileError, setFileError] = useState<{ id: number; message: string }>();
@@ -1437,6 +1467,23 @@ function ModelPage({ id }: { id: string }) {
   const parts = data?.files.filter((file) => fileKind(file.name) === "3D") ?? [];
   const onlyPartId = parts.length === 1 ? parts[0].id : undefined;
   const activeFile = data?.files.find((file) => file.id === selected) ?? parts[0] ?? data?.files[0];
+
+  async function setFavorite(favorite: boolean) {
+    setSavingFavorite(true);
+    setFavoriteError("");
+    try {
+      await checkedRequest(`/api/models/${id}/favorite`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ favorite }),
+      });
+      setData((current) => current && { ...current, favorite });
+    } catch (failure) {
+      setFavoriteError(failure instanceof Error ? failure.message : "Could not update favorite.");
+    } finally {
+      setSavingFavorite(false);
+    }
+  }
 
   async function deleteFile(file: ModelFile) {
     if (!window.confirm(`Permanently delete “${file.name}” from this model?`)) return;
@@ -1472,9 +1519,23 @@ function ModelPage({ id }: { id: string }) {
         </a>
         <h1>{data?.title ?? "Model details"}</h1>
         {data && (
-          <a className="text-link" href="#model-details">
-            Edit details
-          </a>
+          <div className="part-actions">
+            <Button
+              type="button"
+              disabled={savingFavorite}
+              onClick={() => void setFavorite(!data.favorite)}
+            >
+              {data.favorite ? "Remove from favorites" : "Add to favorites"}
+            </Button>
+            <a className="text-link" href="#model-details">
+              Edit details
+            </a>
+          </div>
+        )}
+        {favoriteError && (
+          <p className="error" role="alert">
+            {favoriteError}
+          </p>
         )}
       </div>
       {error && (

@@ -198,15 +198,18 @@ pub struct ModelMetadata {
     tags: Vec<String>,
 }
 
-const SELECT_METADATA: &str = "SELECT m.id, m.title, m.notes, m.revision,
+const SELECT_METADATA: &str = "SELECT m.id, m.title, m.notes, m.revision, m.favorite,
      CASE WHEN c.id IS NULL THEN 'null' ELSE json_object('id', c.id, 'name', c.name) END AS category,
      (SELECT json_group_array(tag ORDER BY tag) FROM model_tags WHERE model_id = m.id) AS tags
      FROM models m LEFT JOIN categories c ON c.id = m.category_id WHERE m.id = ?";
 
-#[derive(Serialize)]
+#[derive(Serialize, sqlx::FromRow)]
 pub struct ModelDetail {
     #[serde(flatten)]
+    #[sqlx(flatten)]
     metadata: ModelMetadata,
+    favorite: bool,
+    #[sqlx(skip)]
     files: Vec<ModelFile>,
 }
 
@@ -256,6 +259,8 @@ pub struct ListQuery {
     category: Option<i64>,
     #[serde(default)]
     sort: ModelSort,
+    #[serde(default)]
+    favorites: bool,
 }
 
 #[derive(Serialize)]
@@ -590,16 +595,18 @@ pub async fn list(
              ) OR EXISTS (
                  SELECT 1 FROM model_tags t WHERE t.model_id = m.id AND instr(t.tag, ?2) > 0
              )
-         ) AND (?3 = '' OR EXISTS (
-             SELECT 1 FROM model_tags t WHERE t.model_id = m.id AND t.tag = ?3
-          )) AND (?4 IS NULL OR m.category_id = ?4 OR (?4 = 0 AND m.category_id IS NULL))
-         ORDER BY {order} LIMIT ?5 OFFSET ?6"
+          ) AND (?3 = '' OR EXISTS (
+              SELECT 1 FROM model_tags t WHERE t.model_id = m.id AND t.tag = ?3
+           )) AND (?4 IS NULL OR m.category_id = ?4 OR (?4 = 0 AND m.category_id IS NULL))
+           AND (NOT ?5 OR m.favorite = 1)
+         ORDER BY {order} LIMIT ?6 OFFSET ?7"
     );
     let mut models = sqlx::query_as(&statement)
         .bind(search)
         .bind(search.to_lowercase())
         .bind(tag)
         .bind(query.category)
+        .bind(query.favorites)
         .bind(PAGE_SIZE + 1)
         .bind(i64::from(query.page) * PAGE_SIZE)
         .fetch_all(&state.db)
@@ -614,14 +621,37 @@ pub async fn detail(
     Path(id): Path<String>,
 ) -> Result<Json<ModelDetail>> {
     let mut transaction = state.db.begin().await?;
-    let metadata = sqlx::query_as(SELECT_METADATA)
+    let mut detail: ModelDetail = sqlx::query_as(SELECT_METADATA)
         .bind(&id)
         .fetch_optional(&mut *transaction)
         .await?
         .ok_or(MODEL_NOT_FOUND)?;
-    let files = model_files(&id, &mut transaction).await?;
+    detail.files = model_files(&id, &mut transaction).await?;
     transaction.commit().await?;
-    Ok(Json(ModelDetail { metadata, files }))
+    Ok(Json(detail))
+}
+
+#[derive(Deserialize)]
+pub struct FavoriteUpdate {
+    favorite: bool,
+}
+
+pub async fn set_favorite(
+    State(state): SharedState,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(update): Json<FavoriteUpdate>,
+) -> Result<StatusCode> {
+    require_same_origin(&headers)?;
+    let updated = sqlx::query("UPDATE models SET favorite = ? WHERE id = ?")
+        .bind(update.favorite)
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    if updated.rows_affected() == 0 {
+        return Err(MODEL_NOT_FOUND);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn delete_model(
@@ -950,6 +980,7 @@ pub async fn upload(
                 category: None,
                 tags: Vec::new(),
             },
+            favorite: false,
             files,
         }),
     ))

@@ -6,6 +6,8 @@ Makerbucket is a self-hosted 3D-print model library for a household, based on [T
 
 On a model page, use **Download all as ZIP** to save all parts and attachments together with their original bytes. The archive uses a flat file list and adds numbers before the extension when names would collide. Individual downloads are still available.
 
+Use **Add to favorites** or **Remove from favorites** on a model page. Favorites are shared by everyone in the household. Open **Favorites** in the model library to see only those models. You can bookmark the filtered page, including its search, tag, category, and sort settings.
+
 Use **Delete** next to a part or attachment to remove it from a model. Each model must keep at least one 3D file. To remove an entire model, choose **Delete model** under **Model details**. This permanently deletes its parts and attachments and leaves shared tags and categories available for other models.
 
 On **Tags**, choose **Start a tag merge**, pick an existing tag to keep and up to 24 source tags, then choose **Review merge**. The review lists which tags will be deleted and how many distinct models will have the kept tag. Confirming replaces the source tags across the shared library without deleting any models or files or changing categories. A merge cannot be undone.
