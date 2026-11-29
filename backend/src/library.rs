@@ -161,12 +161,14 @@ pub struct ModelSummary {
     title: String,
     file_count: i64,
     #[sqlx(json)]
+    preview_file: Option<ModelFile>,
+    #[sqlx(json)]
     category: Option<Category>,
     #[sqlx(json)]
     tags: Vec<String>,
 }
 
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Deserialize, Serialize, sqlx::FromRow)]
 struct ModelFile {
     id: i64,
     name: String,
@@ -561,6 +563,13 @@ pub async fn list(
     };
     let statement = format!(
         "SELECT m.id, m.title, (SELECT COUNT(*) FROM files WHERE model_id = m.id) AS file_count,
+             COALESCE((
+                 SELECT json_object('id', f.id, 'name', f.name, 'size', f.size)
+                 FROM files f WHERE f.model_id = m.id AND (
+                     lower(f.name) GLOB '*.stl' OR lower(f.name) GLOB '*.3mf'
+                     OR lower(f.name) GLOB '*.step' OR lower(f.name) GLOB '*.stp'
+                 ) ORDER BY f.position LIMIT 1
+             ), 'null') AS preview_file,
              CASE WHEN c.id IS NULL THEN 'null' ELSE json_object('id', c.id, 'name', c.name) END AS category,
              (SELECT json_group_array(tag ORDER BY tag) FROM model_tags WHERE model_id = m.id) AS tags
          FROM models m LEFT JOIN categories c ON c.id = m.category_id

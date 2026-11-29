@@ -1,9 +1,11 @@
 import { Combobox } from "@base-ui/react/combobox";
 import { Badge, Button, Input, Textarea } from "@fluxui-dev/react";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
+import { CardThumbnail } from "./CardThumbnail";
+import { previewByteLimit } from "./previewLimits";
+import { ThumbnailQueue } from "./thumbnailQueue";
 
 const Viewer = lazy(() => import("./Viewer"));
-const previewByteLimit = 24 * 1024 * 1024;
 const maxModelFiles = 32;
 
 type ModelFile = { id: number; name: string; size: number };
@@ -21,6 +23,7 @@ type ModelSummary = {
   id: string;
   title: string;
   file_count: number;
+  preview_file: ModelFile | null;
   tags: string[];
   category: Category | null;
 };
@@ -186,6 +189,9 @@ function Upload() {
 }
 
 function LibraryPage() {
+  const [thumbnails] = useState(() => new ThumbnailQueue());
+  useEffect(() => thumbnails.connect(), [thumbnails]);
+
   const params = new URLSearchParams(window.location.search);
   const search = params.get("q") ?? "";
   const tag = params.get("tag") ?? "";
@@ -295,7 +301,12 @@ function LibraryPage() {
                 {data.models.map((model) => (
                   <li className="panel model-card" key={model.id}>
                     <a className="model-row" href={`/models/${model.id}`}>
-                      <strong>{model.title}</strong>
+                      <CardThumbnail
+                        key={model.preview_file?.id}
+                        file={model.preview_file ?? null}
+                        queue={thumbnails}
+                      />
+                      <strong className="model-title">{model.title}</strong>
                       <Badge>
                         {model.file_count} {model.file_count === 1 ? "file" : "files"}
                       </Badge>

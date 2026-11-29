@@ -2,7 +2,7 @@ import { BufferAttribute, BufferGeometry, Group, Mesh, MeshStandardMaterial } fr
 import type { StepMesh } from "./stepPreview.worker";
 import { maxPreviewVertices } from "./previewLimits";
 
-async function loadStl(bytes: ArrayBuffer) {
+async function loadStl(bytes: ArrayBuffer, signal: AbortSignal) {
   if (bytes.byteLength < 84) throw new Error("STL is too short.");
   const faces = new DataView(bytes).getUint32(80, true);
   if (84 + faces * 50 === bytes.byteLength) {
@@ -14,15 +14,17 @@ async function loadStl(bytes: ArrayBuffer) {
     if (!header.includes("solid")) throw new Error("Invalid STL header.");
   }
   const { STLLoader } = await import("three/addons/loaders/STLLoader.js");
+  signal.throwIfAborted();
   const geometry = new STLLoader().parse(bytes);
   return new Mesh(geometry, new MeshStandardMaterial({ color: 0x34a799, roughness: 0.75 }));
 }
 
-async function loadThreeMf(bytes: ArrayBuffer) {
+async function loadThreeMf(bytes: ArrayBuffer, signal: AbortSignal) {
   const [{ unzipSync }, { ThreeMFLoader }] = await Promise.all([
     import("fflate"),
     import("three/addons/loaders/3MFLoader.js"),
   ]);
+  signal.throwIfAborted();
   let unpackedBytes = 0;
   let entries = 0;
   // Inspect the ZIP directory before Three.js inflates the archive.
@@ -47,7 +49,10 @@ async function loadStep(bytes: ArrayBuffer, signal: AbortSignal) {
   let cancel: (() => void) | undefined;
   try {
     const parts = await new Promise<StepMesh[]>((resolve, reject) => {
-      cancel = () => reject(signal.reason);
+      cancel = () => {
+        worker.terminate();
+        reject(signal.reason);
+      };
       signal.addEventListener("abort", cancel, { once: true });
       timeout = window.setTimeout(() => reject(new Error("STEP preview timed out.")), 30_000);
       worker.onmessage = ({ data }: MessageEvent<StepMesh[] | null>) => {
@@ -57,6 +62,7 @@ async function loadStep(bytes: ArrayBuffer, signal: AbortSignal) {
       worker.onerror = () => reject(new Error("Could not initialize STEP preview."));
       worker.postMessage(bytes, [bytes]);
     });
+    signal.throwIfAborted();
     const group = new Group();
     const material = new MeshStandardMaterial({ color: 0x34a799, roughness: 0.75 });
     for (const part of parts) {
@@ -78,11 +84,11 @@ async function loadStep(bytes: ArrayBuffer, signal: AbortSignal) {
 export function loadModelPreview(name: string, bytes: ArrayBuffer, signal: AbortSignal) {
   switch (name.split(".").pop()?.toLowerCase()) {
     case "3mf":
-      return loadThreeMf(bytes);
+      return loadThreeMf(bytes, signal);
     case "step":
     case "stp":
       return loadStep(bytes, signal);
     default:
-      return loadStl(bytes);
+      return loadStl(bytes, signal);
   }
 }

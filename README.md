@@ -80,7 +80,7 @@ For a complete backup, stop Makerbucket and copy both directories together (or c
 
 ## Scope
 
-The Three.js viewer supports orbit, pan, zoom, and reset. It handles binary and ASCII STL, standard 3MF models, and STEP/STP geometry. STEP tessellation runs in a browser worker and loads WebAssembly only when needed. Files over 24 MiB, overly complex models, and 3MF projects with unsupported slicer features can still be downloaded as originals. Thumbnails and optional AI organization are planned.
+The Three.js viewer supports orbit, pan, zoom, and reset. It handles binary and ASCII STL, standard 3MF models, and STEP/STP geometry. STEP tessellation runs in a browser worker and loads WebAssembly only when needed. Library cards show thumbnails of their first 3D part as you browse; oversized or unsupported previews show a placeholder. Files over 24 MiB, overly complex models, and 3MF projects with unsupported slicer features can still be downloaded as originals. Optional AI organization is planned.
 
 Makerbucket has no accounts or sign-in. Website import and playlist syncing, OpenSCAD, mesh editing, and AI-assisted design are outside the project scope.
 

@@ -131,6 +131,26 @@
     text-decoration: underline;
     background: #f8fcfb;
   }
+  .model-title {
+    flex: 1;
+    min-width: 0;
+  }
+  .card-thumbnail {
+    display: grid;
+    place-items: center;
+    flex: 0 0 5.25rem;
+    aspect-ratio: 3 / 2;
+    border-radius: 0.5rem;
+    background: #eaf2f2;
+    color: #4c5f68;
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+  .card-thumbnail img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
   .tag-list {
     display: flex;
     flex-wrap: wrap;

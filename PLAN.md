@@ -16,8 +16,6 @@ Goal: run a lightweight 3D-print model library on the existing homeserver. A fam
 
 ## Implementation checklist
 
-The prototype gets a file from disk into the 3D viewer first. The next preview priority is library card thumbnails.
-
 ### 1. Scaffold the app
 
 - [x] Set up `backend/` for Rust and `frontend/` for React. Build a small Flux UI shell and an HTTP health endpoint.
@@ -51,7 +49,9 @@ Thingport's reference points are `frontend/src/components/media/ModelViewer/inde
 - [x] Verify standard 3MF and STEP/STP previews and that STEP WebAssembly only loads on demand.
 - [x] Render on demand and release geometry, material, controls, and renderer resources when leaving the viewer or switching parts.
 - [x] Verify binary and ASCII models, multipart navigation, malformed and oversized meshes, and the unsupported-WebGL fallback in Chromium. Verify that downloads stay available when rendering fails.
-- [ ] Render card thumbnails for visible models using a bounded, sequential browser queue and a bounded cache. Show placeholders for failed or oversized previews. Give the active viewer priority over thumbnail work.
+- [x] Render card thumbnails for visible models using a bounded, sequential browser queue and a bounded cache. Show placeholders for failed or oversized previews. Give the active viewer priority over thumbnail work.
+
+Thumbnails use each model’s first 3D part and the same limits as the interactive viewer. One thumbnail at a time loads in the foreground library, with no renderer kept between jobs. The current page caches up to 24 small 240 × 160 snapshots or failures in browser memory, with no server-side rendering or storage.
 
 ### 4. Add AI-assisted organization
 
