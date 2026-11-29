@@ -53,7 +53,11 @@ type ModelMetadata = {
   tags: string[];
   category: Category | null;
 };
-type Model = ModelMetadata & { favorite: boolean; files: ModelFile[] };
+type Model = ModelMetadata & {
+  favorite: boolean;
+  cover_file_id: number | null;
+  files: ModelFile[];
+};
 type MetadataChange = Partial<Pick<ModelMetadata, "title" | "notes" | "tags">> & {
   category_id?: number | null;
 };
@@ -2069,11 +2073,24 @@ function ModelPage({ id }: { id: string }) {
   const [deleteError, setDeleteError] = useState("");
   const [savingFavorite, setSavingFavorite] = useState(false);
   const [favoriteError, setFavoriteError] = useState("");
+  const [savingCover, setSavingCover] = useState(false);
+  const [coverError, setCoverError] = useState("");
   const [selected, setSelected] = useState<number>();
   const [fileChange, setFileChange] = useState<"append" | number>();
   const [fileError, setFileError] = useState<{ id: number; message: string }>();
   const [fileStatus, setFileStatus] = useState("");
   const parts = data?.files.filter((file) => fileKind(file.name) === "3D") ?? [];
+  const eligiblePictures =
+    data?.files.filter(
+      (file) => fileKind(file.name) === "Image" && file.size <= previewByteLimit,
+    ) ?? [];
+  const coverPictures = eligiblePictures.map((file, index) => ({
+    id: file.id,
+    label: eligiblePictures.some((other) => other.id !== file.id && other.name === file.name)
+      ? `${file.name} (picture ${index + 1})`
+      : file.name,
+  }));
+  const manualCover = coverPictures.find((file) => file.id === data?.cover_file_id);
   const onlyPartId = parts.length === 1 ? parts[0].id : undefined;
   const activeFile = data?.files.find((file) => file.id === selected) ?? parts[0] ?? data?.files[0];
   const editingTitle = titleDraft !== undefined;
@@ -2164,6 +2181,27 @@ function ModelPage({ id }: { id: string }) {
     }
   }
 
+  async function setCover(fileId: number | null) {
+    if (savingCover || fileChange !== undefined || deleting || fileId === data?.cover_file_id)
+      return;
+    setSavingCover(true);
+    setCoverError("");
+    try {
+      await checkedRequest(`/api/models/${id}/cover`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file_id: fileId }),
+      });
+      setData((current) => current && { ...current, cover_file_id: fileId });
+    } catch (failure) {
+      setCoverError(
+        failure instanceof Error ? failure.message : "Could not update the card cover.",
+      );
+    } finally {
+      setSavingCover(false);
+    }
+  }
+
   async function deleteFile(file: ModelFile) {
     if (!window.confirm(`Permanently delete “${file.name}” from this model?`)) return;
     setFileChange(file.id);
@@ -2173,7 +2211,11 @@ function ModelPage({ id }: { id: string }) {
       await checkedRequest(`/api/models/${id}/files/${file.id}`, { method: "DELETE" });
       setData(
         (current) =>
-          current && { ...current, files: current.files.filter((entry) => entry.id !== file.id) },
+          current && {
+            ...current,
+            cover_file_id: current.cover_file_id === file.id ? null : current.cover_file_id,
+            files: current.files.filter((entry) => entry.id !== file.id),
+          },
       );
       setFileStatus(`Deleted “${file.name}”.`);
     } catch (failure) {
@@ -2356,6 +2398,54 @@ function ModelPage({ id }: { id: string }) {
             <Button href={`/api/models/${id}/download.zip`} download="">
               Download all as ZIP
             </Button>
+            {coverPictures.length > 0 && (
+              <div className="mt-3 space-y-1">
+                <Dropdown>
+                  <Dropdown.Trigger>
+                    <Button
+                      type="button"
+                      iconTrailing={ChevronDownIcon}
+                      disabled={fileChange !== undefined || deleting}
+                    >
+                      Card cover
+                    </Button>
+                  </Dropdown.Trigger>
+                  <Dropdown.Menu className="max-w-[min(24rem,calc(100vw_-_2rem))]">
+                    <Dropdown.RadioGroup
+                      value={manualCover ? String(manualCover.id) : "automatic"}
+                      onValueChange={(value) =>
+                        void setCover(value === "automatic" ? null : Number(value))
+                      }
+                    >
+                      <Dropdown.Radio value="automatic" disabled={savingCover}>
+                        Automatic (first eligible picture)
+                      </Dropdown.Radio>
+                      {coverPictures.map((file) => (
+                        <Dropdown.Radio
+                          key={file.id}
+                          value={String(file.id)}
+                          disabled={savingCover}
+                        >
+                          <span className="min-w-0 wrap-anywhere">{file.label}</span>
+                        </Dropdown.Radio>
+                      ))}
+                    </Dropdown.RadioGroup>
+                  </Dropdown.Menu>
+                </Dropdown>
+                <p className="field-help wrap-anywhere" role="status">
+                  {savingCover
+                    ? "Saving card cover…"
+                    : manualCover
+                      ? `Card cover: ${manualCover.label}`
+                      : "Automatic: first eligible picture"}
+                </p>
+                {coverError && (
+                  <p className="error" role="alert">
+                    {coverError}
+                  </p>
+                )}
+              </div>
+            )}
             {fileStatus && <p role="status">{fileStatus}</p>}
             <ul>
               {data.files.map((file) => (
@@ -2396,7 +2486,7 @@ function ModelPage({ id }: { id: string }) {
                       iconVariant="outline"
                       tooltip={`Delete ${file.name}`}
                       loading={fileChange === file.id}
-                      disabled={fileChange !== undefined || file.id === onlyPartId}
+                      disabled={fileChange !== undefined || savingCover || file.id === onlyPartId}
                       onClick={() => void deleteFile(file)}
                     />
                   </div>
@@ -2414,7 +2504,7 @@ function ModelPage({ id }: { id: string }) {
             <AppendFiles
               model={data}
               uploading={fileChange === "append"}
-              disabled={fileChange !== undefined}
+              disabled={fileChange !== undefined || savingCover}
               onUploading={(uploading) => {
                 if (uploading) {
                   setFileError(undefined);

@@ -53,8 +53,9 @@ Thingport's reference points are `frontend/src/components/media/ModelViewer/inde
 - [x] Verify binary and ASCII models, multipart navigation, malformed and oversized meshes, and the unsupported-WebGL fallback in Chromium. Verify that downloads stay available when rendering fails.
 - [x] Render card thumbnails for visible models using a bounded, sequential browser queue and a bounded cache. Show placeholders for failed or oversized previews. Give the active viewer priority over thumbnail work.
 - [x] Prefer the first picture attachment within the preview limit on library cards, falling back to the 3D thumbnail if the picture is missing or fails to load.
+- [x] Let users choose an eligible picture as a shared card cover or switch back to automatic selection.
 
-Visible cards use existing PNG, JPEG, WebP, or GIF attachments up to 24 MiB, selected in file order. The browser decodes the original picture, so memory depends on its dimensions; cards remove the image when they leave the viewport and the app does not cache decoded photos. The 3D fallback uses each model’s first 3D part and the same limits as the interactive viewer. One 3D thumbnail at a time loads in the foreground library, with no renderer kept between jobs. The current page caches up to 24 small 240 × 160 snapshots or failures in browser memory, with no server-side rendering or storage.
+Visible cards use existing PNG, JPEG, WebP, or GIF attachments up to 24 MiB. A manual cover references an existing attachment without changing file order; automatic selection uses the first eligible picture in file order. The browser decodes the original picture, so memory depends on its dimensions; cards remove the image when they leave the viewport and the app does not cache decoded photos. The 3D fallback uses each model’s first 3D part and the same limits as the interactive viewer. One 3D thumbnail at a time loads in the foreground library, with no renderer kept between jobs. The current page caches up to 24 small 240 × 160 snapshots or failures in browser memory, with no server-side rendering or storage.
 
 ### 4. Add AI-assisted organization
 

@@ -34,6 +34,8 @@ const MAX_FILES: usize = 32;
 const MAX_FILE_BYTES: i64 = 128 * 1024 * 1024;
 // Match the attachment preview limit in frontend/src/previewLimits.ts.
 const MAX_IMAGE_PREVIEW_BYTES: i64 = 24 * 1024 * 1024;
+const IMAGE_PREVIEW_TYPES: &str = "(lower(f.name) GLOB '*.png' OR lower(f.name) GLOB '*.jpg'
+    OR lower(f.name) GLOB '*.jpeg' OR lower(f.name) GLOB '*.webp' OR lower(f.name) GLOB '*.gif')";
 const MAX_TITLE_CHARS: usize = 160;
 const MAX_NOTES_CHARS: usize = 4000;
 const MAX_TAGS: usize = 20;
@@ -224,10 +226,11 @@ pub struct ModelMetadata {
     tags: Vec<String>,
 }
 
-const SELECT_METADATA: &str = "SELECT m.id, m.title, m.notes, m.revision, m.favorite,
+const SELECT_METADATA: &str = "SELECT m.id, m.title, m.notes, m.revision, m.favorite, cover.file_id AS cover_file_id,
      CASE WHEN c.id IS NULL THEN 'null' ELSE json_object('id', c.id, 'name', c.name) END AS category,
      (SELECT json_group_array(tag ORDER BY tag) FROM model_tags WHERE model_id = m.id) AS tags
-     FROM models m LEFT JOIN categories c ON c.id = m.category_id WHERE m.id = ?";
+     FROM models m LEFT JOIN categories c ON c.id = m.category_id
+     LEFT JOIN model_covers cover ON cover.model_id = m.id WHERE m.id = ?";
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct ModelDetail {
@@ -235,6 +238,7 @@ pub struct ModelDetail {
     #[sqlx(flatten)]
     metadata: ModelMetadata,
     favorite: bool,
+    cover_file_id: Option<i64>,
     #[sqlx(skip)]
     files: Vec<ModelFile>,
 }
@@ -652,17 +656,18 @@ pub async fn list(
                      OR lower(f.name) GLOB '*.step' OR lower(f.name) GLOB '*.stp'
                  ) ORDER BY f.position LIMIT 1
              ), 'null') AS preview_file,
-             (
-                 SELECT f.id FROM files f
-                 WHERE f.model_id = m.id AND f.size <= {MAX_IMAGE_PREVIEW_BYTES} AND (
-                     lower(f.name) GLOB '*.png' OR lower(f.name) GLOB '*.jpg'
-                     OR lower(f.name) GLOB '*.jpeg' OR lower(f.name) GLOB '*.webp'
-                     OR lower(f.name) GLOB '*.gif'
-                 ) ORDER BY f.position LIMIT 1
-             ) AS preview_image_id,
+             COALESCE((
+                 SELECT f.id FROM files f WHERE f.id = cover.file_id AND f.model_id = m.id
+                   AND f.size <= {MAX_IMAGE_PREVIEW_BYTES} AND {IMAGE_PREVIEW_TYPES}
+             ), (
+                 SELECT f.id FROM files f WHERE f.model_id = m.id
+                   AND f.size <= {MAX_IMAGE_PREVIEW_BYTES} AND {IMAGE_PREVIEW_TYPES}
+                 ORDER BY f.position LIMIT 1
+             )) AS preview_image_id,
              CASE WHEN c.id IS NULL THEN 'null' ELSE json_object('id', c.id, 'name', c.name) END AS category,
              (SELECT json_group_array(tag ORDER BY tag) FROM model_tags WHERE model_id = m.id) AS tags
          FROM models m LEFT JOIN categories c ON c.id = m.category_id
+         LEFT JOIN model_covers cover ON cover.model_id = m.id
          WHERE (?1 = '' OR instr(lower(m.title), lower(?1)) > 0
              OR instr(lower(m.notes), lower(?1)) > 0 OR instr(c.name_key, ?2) > 0 OR EXISTS (
                  SELECT 1 FROM files f WHERE f.model_id = m.id AND instr(lower(f.name), lower(?1)) > 0
@@ -727,6 +732,55 @@ pub async fn set_favorite(
     if updated.rows_affected() == 0 {
         return Err(MODEL_NOT_FOUND);
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct CoverUpdate {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    file_id: Option<i64>,
+}
+
+pub async fn set_cover(
+    State(state): SharedState,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(update): Json<CoverUpdate>,
+) -> Result<StatusCode> {
+    require_same_origin(&headers)?;
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM models WHERE id = ?)")
+        .bind(&id)
+        .fetch_one(&mut *transaction)
+        .await?;
+    if !exists {
+        return Err(MODEL_NOT_FOUND);
+    }
+
+    if let Some(file_id) = update.file_id {
+        let updated = sqlx::query(&format!(
+            "INSERT INTO model_covers (model_id, file_id)
+             SELECT f.model_id, f.id FROM files f
+             WHERE f.model_id = ? AND f.id = ? AND f.size <= {MAX_IMAGE_PREVIEW_BYTES} AND {IMAGE_PREVIEW_TYPES}
+             ON CONFLICT (model_id) DO UPDATE SET file_id = excluded.file_id"
+        ))
+        .bind(&id)
+        .bind(file_id)
+        .execute(&mut *transaction)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Err(ApiError::bad_request(
+                "Choose a picture attached to this model within the preview limit.",
+            ));
+        }
+    } else {
+        sqlx::query("DELETE FROM model_covers WHERE model_id = ?")
+            .bind(&id)
+            .execute(&mut *transaction)
+            .await?;
+    }
+
+    transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1089,6 +1143,7 @@ pub async fn upload(
                 tags: Vec::new(),
             },
             favorite: false,
+            cover_file_id: None,
             files,
         }),
     ))
@@ -1323,6 +1378,160 @@ impl Drop for UploadDirectory {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::*;
+    use sqlx::{
+        migrate::Migrate,
+        sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    };
+
+    #[test]
+    fn cover_update_requires_an_explicit_choice() {
+        assert!(serde_json::from_str::<CoverUpdate>("{}").is_err());
+        let reset: CoverUpdate = serde_json::from_str(r#"{"file_id":null}"#).unwrap();
+        assert_eq!(reset.file_id, None);
+    }
+
+    #[tokio::test]
+    async fn cover_selection_respects_eligibility_and_resets_on_deletion() {
+        let root = tempfile::tempdir().unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                "sqlite::memory:"
+                    .parse::<SqliteConnectOptions>()
+                    .unwrap()
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        let migrator = sqlx::migrate!();
+        {
+            let mut connection = db.acquire().await.unwrap();
+            connection.ensure_migrations_table().await.unwrap();
+            for migration in migrator.iter().filter(|migration| migration.version < 10) {
+                connection.apply(migration).await.unwrap();
+            }
+        }
+        sqlx::query("INSERT INTO models (id, title) VALUES ('first', 'First'), ('other', 'Other')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO files (id, model_id, position, name, size) VALUES
+             (1, 'first', 0, 'part.stl', 8),
+             (2, 'first', 1, 'oversized.png', ?),
+             (3, 'first', 2, 'first.png', 8),
+             (4, 'first', 3, 'manual.JPEG', ?),
+             (5, 'first', 4, 'notes.txt', 8),
+             (6, 'other', 0, 'other.webp', 8)",
+        )
+        .bind(MAX_IMAGE_PREVIEW_BYTES + 1)
+        .bind(MAX_IMAGE_PREVIEW_BYTES)
+        .execute(&db)
+        .await
+        .unwrap();
+        migrator.run(&db).await.unwrap();
+        let state = Arc::new(AppState {
+            db,
+            files: root.path().to_owned(),
+            upload_slots: Semaphore::new(2),
+            archive_slots: Arc::new(Semaphore::new(1)),
+            storage_cleanup: Arc::new(RwLock::new(())),
+            ai: None,
+        });
+        let set = |file_id| {
+            set_cover(
+                State(state.clone()),
+                Path("first".into()),
+                HeaderMap::new(),
+                Json(CoverUpdate { file_id }),
+            )
+        };
+        let covers = || {
+            let state = state.clone();
+            async move {
+                let Json(model) = detail(State(state.clone()), Path("first".into()))
+                    .await
+                    .map_err(|error| error.0)
+                    .unwrap();
+                let Json(page) = list(State(state), Query(serde_json::from_str("{}").unwrap()))
+                    .await
+                    .map_err(|error| error.0)
+                    .unwrap();
+                let card = page.models.iter().find(|card| card.id == "first").unwrap();
+                assert_eq!(card.preview_file.as_ref().map(|file| file.id), Some(1));
+                (model.cover_file_id, card.preview_image_id)
+            }
+        };
+        let remove = |file_id| {
+            delete_file(
+                State(state.clone()),
+                Path(("first".into(), file_id)),
+                HeaderMap::new(),
+            )
+        };
+        assert_eq!(covers().await, (None, Some(3)));
+        assert_eq!(
+            set(Some(4)).await.map_err(|error| error.0),
+            Ok(StatusCode::NO_CONTENT)
+        );
+        assert_eq!(covers().await, (Some(4), Some(4)));
+
+        for invalid in [1, 2, 5, 6, 99] {
+            assert_eq!(
+                set(Some(invalid)).await.map_err(|error| error.0),
+                Err(StatusCode::BAD_REQUEST)
+            );
+        }
+        for invalid in [6, 99] {
+            let error = sqlx::query("UPDATE model_covers SET file_id = ? WHERE model_id = 'first'")
+                .bind(invalid)
+                .execute(&state.db)
+                .await
+                .unwrap_err();
+            assert!(
+                error
+                    .as_database_error()
+                    .unwrap()
+                    .is_foreign_key_violation()
+            );
+        }
+        assert_eq!(covers().await, (Some(4), Some(4)));
+
+        assert!(set(None).await.is_ok());
+        assert_eq!(covers().await, (None, Some(3)));
+        assert!(set(Some(3)).await.is_ok());
+        assert!(set(Some(4)).await.is_ok());
+        assert!(remove(4).await.is_ok());
+        assert_eq!(covers().await, (None, Some(3)));
+        assert!(remove(3).await.is_ok());
+        assert_eq!(covers().await, (None, None));
+
+        assert!(
+            set_cover(
+                State(state.clone()),
+                Path("other".into()),
+                HeaderMap::new(),
+                Json(CoverUpdate { file_id: Some(6) }),
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            delete_model(State(state.clone()), Path("other".into()), HeaderMap::new())
+                .await
+                .is_ok()
+        );
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM model_covers")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 0);
     }
 }
 

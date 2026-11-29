@@ -66,6 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .delete(library::delete_model),
         )
         .route("/models/{id}/favorite", put(library::set_favorite))
+        .route("/models/{id}/cover", put(library::set_cover))
         .route(
             "/models/{id}/files",
             post(library::append_files.layer(upload_limit)),

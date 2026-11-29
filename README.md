@@ -12,6 +12,8 @@ Select the heart on a model page to add or remove a shared favorite. In the libr
 
 Use the pencil next to the model title to rename it, then click Save or press Enter. Notes save after one second of inactivity, and tag and category changes save as soon as you select or remove them.
 
+On a model page, use **Card cover** under **Files and attachments** to choose a picture for the shared library card. Choose **Automatic (first eligible picture)** to restore file-order selection. Deleting the chosen picture also restores automatic selection.
+
 Use the trash can next to a part or attachment to remove it from a model. Each model must keep at least one 3D file. To remove an entire model, use the trash can next to the heart in the page heading. This permanently deletes its parts and attachments and leaves shared tags and categories available for other models.
 
 On **Tags**, choose **Start a tag merge**, pick an existing tag to keep and up to 24 source tags, then choose **Review merge**. The review lists which tags will be deleted and how many distinct models will have the kept tag. Confirming replaces the source tags across the shared library without deleting any models or files or changing categories. A merge cannot be undone.
@@ -111,7 +113,7 @@ For a complete backup, stop Makerbucket and copy both directories together (or c
 
 ## Scope
 
-The Three.js viewer supports orbit, pan, zoom, and reset. It handles binary and ASCII STL, standard 3MF models, and STEP/STP geometry. STEP tessellation runs in a browser worker and loads WebAssembly only when needed. As cards scroll into view, they show the first PNG, JPEG, WebP, or GIF attachment within the 24 MiB preview limit. If there’s no eligible picture or it can’t be loaded, the card previews the first 3D part. If that preview is too large or unsupported, it shows a placeholder. Files over 24 MiB, overly complex models, and 3MF projects with unsupported slicer features can still be downloaded as originals.
+The Three.js viewer supports orbit, pan, zoom, and reset. It handles binary and ASCII STL, standard 3MF models, and STEP/STP geometry. STEP tessellation runs in a browser worker and loads WebAssembly only when needed. As cards scroll into view, they show the chosen cover or the first PNG, JPEG, WebP, or GIF attachment within the 24 MiB preview limit. If there’s no eligible picture or it can’t be loaded, the card previews the first 3D part. If that preview is too large or unsupported, it shows a placeholder. Files over 24 MiB, overly complex models, and 3MF projects with unsupported slicer features can still be downloaded as originals.
 
 Makerbucket has no accounts or sign-in. Website import and playlist syncing, OpenSCAD, mesh editing, and AI-assisted design are outside the project scope.
 
