@@ -35,14 +35,19 @@ import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState, type FormE
 import { CardThumbnail, type CardPreviewPreference, type ThumbnailStatus } from "./CardThumbnail";
 import { previewByteLimit } from "./previewLimits";
 import { StoragePage } from "./StoragePage";
-import { UploadFilePicker, uploadBody, type QueuedFile } from "./UploadFilePicker";
+import {
+  UploadFilePicker,
+  selectedFolderName,
+  uploadBody,
+  type QueuedFile,
+} from "./UploadFilePicker";
 
 const Viewer = lazy(() => import("./Viewer"));
 const maxModelFiles = 32;
 const maxTags = 20;
 const maxModelSelection = 8;
 
-type ModelFile = { id: number; name: string; size: number };
+type ModelFile = { id: number; name: string; size: number; folder: string | null };
 type Category = { id: number; name: string };
 type ModelMetadata = {
   id: string;
@@ -232,10 +237,11 @@ function Upload() {
         <Input
           id="title"
           name="title"
-          placeholder="Defaults to the first 3D filename"
+          placeholder={selectedFolderName(files) ?? "Defaults to the first 3D filename"}
           maxLength={160}
         />
         <UploadFilePicker
+          allowFolder
           disabled={uploading}
           files={files}
           maxFiles={maxModelFiles}
@@ -2254,6 +2260,10 @@ function fileKind(name: string) {
   return "Image";
 }
 
+function fileLabel(file: ModelFile) {
+  return file.folder ? `${file.folder}/${file.name}` : file.name;
+}
+
 function TextPreview({ url }: { url: string }) {
   const [text, setText] = useState<string>();
   const [failed, setFailed] = useState(false);
@@ -2297,20 +2307,20 @@ function FilePreview({ file }: { file: ModelFile }) {
     return (
       <section aria-label="3D preview">
         <Suspense fallback={<p role="status">Loading 3D viewer…</p>}>
-          <Viewer url={url} name={file.name} />
+          <Viewer url={url} name={fileLabel(file)} />
         </Suspense>
       </section>
     );
   }
   return (
     <section className="panel attachment-preview" aria-label={`${kind} preview`}>
-      <h2>{file.name}</h2>
+      <h2>{fileLabel(file)}</h2>
       {kind === "Text" ? (
         <TextPreview url={url} />
       ) : imageFailed ? (
         <p role="alert">Could not preview this picture. You can still download it.</p>
       ) : (
-        <img src={url} alt={file.name} onError={() => setImageFailed(true)} />
+        <img src={url} alt={fileLabel(file)} onError={() => setImageFailed(true)} />
       )}
     </section>
   );
@@ -2418,6 +2428,8 @@ function ModelPage({ id }: { id: string }) {
   const [coverError, setCoverError] = useState("");
   const [selected, setSelected] = useState<number>();
   const [fileChange, setFileChange] = useState<"append" | number>();
+  const [fileToDelete, setFileToDelete] = useState<ModelFile>();
+  const deleteFileButton = useRef<HTMLButtonElement>(null);
   const [fileError, setFileError] = useState<{ id: number; message: string }>();
   const [fileStatus, setFileStatus] = useState("");
   const parts = data?.files.filter((file) => fileKind(file.name) === "3D") ?? [];
@@ -2425,12 +2437,15 @@ function ModelPage({ id }: { id: string }) {
     data?.files.filter(
       (file) => fileKind(file.name) === "Image" && file.size <= previewByteLimit,
     ) ?? [];
-  const coverPictures = eligiblePictures.map((file, index) => ({
-    id: file.id,
-    label: eligiblePictures.some((other) => other.id !== file.id && other.name === file.name)
-      ? `${file.name} (picture ${index + 1})`
-      : file.name,
-  }));
+  const coverPictures = eligiblePictures.map((file, index) => {
+    const label = fileLabel(file);
+    return {
+      id: file.id,
+      label: eligiblePictures.some((other) => other.id !== file.id && fileLabel(other) === label)
+        ? `${label} (picture ${index + 1})`
+        : label,
+    };
+  });
   const manualCover = coverPictures.find((file) => file.id === data?.cover_file_id);
   const onlyPartId = parts.length === 1 ? parts[0].id : undefined;
   const activeFile = data?.files.find((file) => file.id === selected) ?? parts[0] ?? data?.files[0];
@@ -2544,7 +2559,7 @@ function ModelPage({ id }: { id: string }) {
   }
 
   async function deleteFile(file: ModelFile) {
-    if (!window.confirm(`Permanently delete “${file.name}” from this model?`)) return;
+    setFileToDelete(undefined);
     setFileChange(file.id);
     setFileError(undefined);
     setFileStatus("");
@@ -2558,7 +2573,7 @@ function ModelPage({ id }: { id: string }) {
             files: current.files.filter((entry) => entry.id !== file.id),
           },
       );
-      setFileStatus(`Deleted “${file.name}”.`);
+      setFileStatus(`Deleted “${fileLabel(file)}”.`);
     } catch (failure) {
       setFileError({
         id: file.id,
@@ -2720,6 +2735,36 @@ function ModelPage({ id }: { id: string }) {
           </div>
         </Modal>
       )}
+      <Modal
+        open={fileToDelete !== undefined}
+        onOpenChange={(open) => {
+          if (!open) setFileToDelete(undefined);
+        }}
+        finalFocus={deleteFileButton}
+        aria-labelledby="delete-file-heading"
+        aria-describedby="delete-file-description"
+        className="w-96 max-w-full"
+      >
+        <div className="space-y-6">
+          <div>
+            <Heading id="delete-file-heading" size="lg">
+              Delete file?
+            </Heading>
+            <Text id="delete-file-description" className="mt-2 wrap-anywhere">
+              Permanently delete “{fileToDelete && fileLabel(fileToDelete)}” from this model?
+            </Text>
+          </div>
+          <div className="flex gap-2">
+            <Spacer />
+            <Modal.Close>
+              <Button variant="ghost">Cancel</Button>
+            </Modal.Close>
+            <Button variant="danger" onClick={() => fileToDelete && void deleteFile(fileToDelete)}>
+              Delete file
+            </Button>
+          </div>
+        </div>
+      </Modal>
       {data && (
         <div className="columns">
           <div className="model-main">
@@ -2792,7 +2837,7 @@ function ModelPage({ id }: { id: string }) {
               {data.files.map((file) => (
                 <li key={file.id} className="part">
                   <div>
-                    <strong>{file.name}</strong>
+                    <strong>{fileLabel(file)}</strong>
                     <span>
                       {file.size < 1024
                         ? `${file.size} B`
@@ -2817,7 +2862,7 @@ function ModelPage({ id }: { id: string }) {
                       variant="ghost"
                       icon={ArrowDownTrayIcon}
                       iconVariant="outline"
-                      tooltip={`Download ${file.name}`}
+                      tooltip={`Download ${fileLabel(file)}`}
                     />
                     <Button
                       type="button"
@@ -2825,10 +2870,13 @@ function ModelPage({ id }: { id: string }) {
                       color="red"
                       icon={TrashIcon}
                       iconVariant="outline"
-                      tooltip={`Delete ${file.name}`}
+                      tooltip={`Delete ${fileLabel(file)}`}
                       loading={fileChange === file.id}
                       disabled={fileChange !== undefined || savingCover || file.id === onlyPartId}
-                      onClick={() => void deleteFile(file)}
+                      onClick={(event) => {
+                        deleteFileButton.current = event.currentTarget;
+                        setFileToDelete(file);
+                      }}
                     />
                   </div>
                   {file.id === onlyPartId && (

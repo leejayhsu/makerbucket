@@ -35,6 +35,8 @@ const PAGE_SIZE: i64 = 24;
 const MAX_MODEL_SELECTION: usize = 8;
 const MAX_FILES: usize = 32;
 const MAX_FILE_BYTES: i64 = 128 * 1024 * 1024;
+const MAX_FOLDER_BYTES: usize = 4096;
+const MAX_FILENAME_BYTES: usize = 255;
 // Match the attachment preview limit in frontend/src/previewLimits.ts.
 const MAX_IMAGE_PREVIEW_BYTES: i64 = 24 * 1024 * 1024;
 const IMAGE_PREVIEW_TYPES: &str = "(lower(f.name) GLOB '*.png' OR lower(f.name) GLOB '*.jpg'
@@ -219,6 +221,7 @@ struct ModelFile {
     id: i64,
     name: String,
     size: i64,
+    folder: Option<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -657,7 +660,7 @@ pub async fn list(
     let statement = format!(
         "SELECT m.id, m.title, m.favorite, (SELECT COUNT(*) FROM files WHERE model_id = m.id) AS file_count,
              COALESCE((
-                 SELECT json_object('id', f.id, 'name', f.name, 'size', f.size)
+                 SELECT json_object('id', f.id, 'name', f.name, 'size', f.size, 'folder', f.folder)
                  FROM files f WHERE f.model_id = m.id AND (
                      lower(f.name) GLOB '*.stl' OR lower(f.name) GLOB '*.3mf'
                      OR lower(f.name) GLOB '*.step' OR lower(f.name) GLOB '*.stp'
@@ -681,7 +684,8 @@ pub async fn list(
           LEFT JOIN thumbnails thumb ON thumb.model_id = m.id
          WHERE (?1 = '' OR instr(lower(m.title), lower(?1)) > 0
              OR instr(lower(m.notes), lower(?1)) > 0 OR instr(c.name_key, ?2) > 0 OR EXISTS (
-                 SELECT 1 FROM files f WHERE f.model_id = m.id AND instr(lower(f.name), lower(?1)) > 0
+                  SELECT 1 FROM files f WHERE f.model_id = m.id
+                    AND instr(lower(COALESCE(f.folder || '/', '') || f.name), lower(?1)) > 0
              ) OR EXISTS (
                  SELECT 1 FROM model_tags t WHERE t.model_id = m.id AND instr(t.tag, ?2) > 0
              )
@@ -1153,12 +1157,12 @@ async fn remove_original(path: &FsPath, relative: &FsPath) -> std::io::Result<()
 }
 
 async fn model_files(id: &str, connection: &mut SqliteConnection) -> Result<Vec<ModelFile>> {
-    Ok(
-        sqlx::query_as("SELECT id, name, size FROM files WHERE model_id = ? ORDER BY position")
-            .bind(id)
-            .fetch_all(connection)
-            .await?,
+    Ok(sqlx::query_as(
+        "SELECT id, name, size, folder FROM files WHERE model_id = ? ORDER BY position",
     )
+    .bind(id)
+    .fetch_all(connection)
+    .await?)
 }
 
 pub async fn update_metadata(
@@ -1394,6 +1398,7 @@ struct UploadedFile {
     name: String,
     size: i64,
     format: FileFormat,
+    folder: Option<String>,
 }
 
 async fn receive_upload(
@@ -1403,36 +1408,71 @@ async fn receive_upload(
 ) -> Result<(String, Vec<UploadedFile>)> {
     let mut received = Vec::new();
     let mut title = String::new();
+    let mut relative_path = None;
 
-    while let Some(mut field) = form.next_field().await? {
+    while let Some(field) = form.next_field().await? {
         match field.name() {
-            Some("title") if allow_title => {
-                let mut bytes = Vec::new();
-                while let Some(chunk) = field.chunk().await? {
-                    if bytes.len() + chunk.len() > MAX_TITLE_CHARS * 4 {
-                        return Err(ApiError::bad_request("Title is limited to 160 characters."));
-                    }
-                    bytes.extend_from_slice(&chunk);
-                }
-                let value = std::str::from_utf8(&bytes)
-                    .map_err(|_| ApiError::bad_request("Title must be valid text."))?
-                    .trim();
+            Some("title") if allow_title && relative_path.is_none() => {
+                let text = upload_text(
+                    field,
+                    MAX_TITLE_CHARS * 4,
+                    "Title is limited to 160 characters.",
+                )
+                .await?;
+                let value = text.trim();
                 if value.chars().count() > MAX_TITLE_CHARS {
                     return Err(ApiError::bad_request("Title is limited to 160 characters."));
                 }
                 title = value.to_owned();
+            }
+            // A relative path applies only to the next file. Keeping it in a text
+            // field preserves characters that browsers escape in multipart filenames.
+            Some("relative_path") if allow_title && relative_path.is_none() => {
+                relative_path = Some(
+                    upload_text(
+                        field,
+                        MAX_FOLDER_BYTES + 1 + MAX_FILENAME_BYTES,
+                        "Relative file path is too long.",
+                    )
+                    .await?,
+                );
             }
             Some("files") => {
                 if received.len() == MAX_FILES {
                     return Err(ApiError::bad_request("Upload at most 32 files per model."));
                 }
                 let path = directory.join(received.len().to_string());
-                received.push(write_upload_file(field, path).await?);
+                received.push(write_upload_file(field, path, relative_path.take()).await?);
             }
             _ => return Err(ApiError::bad_request("Unexpected upload field.")),
         }
     }
+    if relative_path.is_some() {
+        return Err(ApiError::bad_request(
+            "A relative path must be followed by a file.",
+        ));
+    }
     Ok((title, received))
+}
+
+async fn upload_text(mut field: Field<'_>, limit: usize, too_long: &'static str) -> Result<String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = field.chunk().await? {
+        if bytes.len() + chunk.len() > limit {
+            return Err(ApiError::bad_request(too_long));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_| ApiError::bad_request("Upload fields must be valid text."))
+}
+
+fn valid_upload_folder(path: &str) -> bool {
+    path.len() <= MAX_FOLDER_BYTES
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|component| {
+            !matches!(component, "" | "." | "..") && component.len() <= MAX_FILENAME_BYTES
+        })
 }
 
 async fn insert_files(
@@ -1444,14 +1484,15 @@ async fn insert_files(
 ) -> Result<()> {
     for (index, file) in received.into_iter().enumerate() {
         sqlx::query(
-            "INSERT INTO files (model_id, position, name, size, storage_path)
-             VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO files (model_id, position, name, size, storage_path, folder)
+             VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(id)
         .bind(position + index as i64)
         .bind(file.name)
         .bind(file.size)
         .bind(batch.map(|batch| format!("{batch}/{index}")))
+        .bind(file.folder)
         .execute(&mut *transaction)
         .await?;
     }
@@ -1833,14 +1874,32 @@ mod storage_tests {
     }
 }
 
-async fn write_upload_file(mut field: Field<'_>, path: PathBuf) -> Result<UploadedFile> {
-    let name = field.file_name().unwrap_or_default().to_owned();
-    if name.len() > 255 || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+async fn write_upload_file(
+    mut field: Field<'_>,
+    path: PathBuf,
+    relative_path: Option<String>,
+) -> Result<UploadedFile> {
+    let (folder, name) = match relative_path.as_deref() {
+        Some(label) => label
+            .rsplit_once('/')
+            .map_or((None, label), |(folder, name)| (Some(folder), name)),
+        None => (None, field.file_name().unwrap_or_default()),
+    };
+    if folder.is_some_and(|folder| !valid_upload_folder(folder)) {
+        return Err(ApiError::bad_request(
+            "Choose files with valid relative folder paths.",
+        ));
+    }
+    if name.len() > MAX_FILENAME_BYTES
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
         return Err(ApiError::bad_request("Choose files with valid filenames."));
     }
-    let format = FileFormat::from_name(&name).ok_or(ApiError::bad_request(
+    let format = FileFormat::from_name(name).ok_or(ApiError::bad_request(
         "Choose STL, 3MF, STEP, STP, PNG, JPEG, WebP, GIF, TXT, or Markdown files.",
     ))?;
+    let name = name.to_owned();
 
     let mut output = fs::File::create(path).await?;
     let mut size = 0;
@@ -1866,7 +1925,12 @@ async fn write_upload_file(mut field: Field<'_>, path: PathBuf) -> Result<Upload
     }
     output.flush().await?;
     output.sync_all().await?;
-    Ok(UploadedFile { name, size, format })
+    Ok(UploadedFile {
+        name,
+        size,
+        format,
+        folder: folder.map(str::to_owned),
+    })
 }
 
 #[derive(sqlx::FromRow)]
@@ -1874,6 +1938,7 @@ struct StoredFile {
     model_id: String,
     name: String,
     size: i64,
+    folder: Option<String>,
     storage_path: String,
 }
 
@@ -1885,7 +1950,7 @@ impl StoredFile {
 
 pub async fn download(State(state): SharedState, Path(id): Path<i64>) -> Result<Response> {
     let original: StoredFile = sqlx::query_as(&format!(
-        "SELECT model_id, name, size, {FILE_STORAGE_PATH} AS storage_path FROM files WHERE id = ?"
+        "SELECT model_id, name, size, folder, {FILE_STORAGE_PATH} AS storage_path FROM files WHERE id = ?"
     ))
     .bind(id)
     .fetch_optional(&state.db)

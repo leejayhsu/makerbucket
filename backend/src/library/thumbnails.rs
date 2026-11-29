@@ -55,7 +55,7 @@ struct Job {
 
 pub async fn work(state: Arc<AppState>, executable: std::path::PathBuf) {
     let next = format!(
-        "SELECT t.id, f.model_id, f.name, f.size, {FILE_STORAGE_PATH} AS storage_path
+        "SELECT t.id, f.model_id, f.name, f.size, f.folder, {FILE_STORAGE_PATH} AS storage_path
          FROM thumbnails t JOIN files f ON f.id = t.file_id
          WHERE t.finished = 0 ORDER BY t.id LIMIT 1"
     );

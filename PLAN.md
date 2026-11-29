@@ -81,4 +81,4 @@ The preview runs as the transient user service `makerbucket-preview.service` at 
 
 - If an existing Thingport library needs to move, use a separate, one-time local import. Inventory what is available on disk and map original model files, titles, notes, categories, and tags where possible. Confirm which old libraries should be combined before importing; no live PostgreSQL dependency belongs in Makerbucket.
 - Revisit slicer-specific 3MF previews, including Bambu projects with separate object parts or multiple build plates, with sample files from the household.
-- Revisit local collections, folder trees, and bulk file import after testing the basic catalog with the household's files.
+- Revisit local collections, folder trees for browsing the library, and multi-model bulk import after testing the basic catalog with the household's files.

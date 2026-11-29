@@ -6,7 +6,9 @@ Makerbucket is a self-hosted 3D-print model library for a household, based on [T
 
 Name sorting compares digits by numeric value: `Part 2` comes before `Part 10` in ascending order, even across pages. Leading zeros do not change a number's value.
 
-On a model page, use **Download all as ZIP** to save all parts and attachments together with their original bytes. The archive uses a flat file list and adds numbers before the extension when names would collide. Individual downloads are still available.
+Use **Browse folder** under **Add a model** to import one folder as one model. Makerbucket includes supported files from every subfolder, skips unsupported files, and uses the selected folder's name if you leave the model name blank. The file list shows paths relative to that folder, so two files named `bracket.stl` in different subfolders stay distinct.
+
+On a model page, use **Download all as ZIP** to save all parts and attachments together with their original bytes. The archive preserves subfolders from a folder upload and adds numbered suffixes when names would collide during extraction. Individual downloads still use the original filenames.
 
 Select the heart on a model page to add or remove a shared favorite. In the library, choose **Select models** and tick up to eight on the current page. The heart offers **Remove from Favorites** when every selected model is a favorite, and **Add to Favorites** otherwise. If some updates fail, use the heart again to retry those updates. In the model library, open **Filters** to show only favorites, choose a category, or select tags. Removing favorites from that view refreshes the list. Models must have all selected tags. Open search with the magnifying glass in the header. You can bookmark the library with its search, filters, and sort settings.
 

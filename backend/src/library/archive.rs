@@ -12,7 +12,7 @@ use caseless::Caseless;
 use futures_util::{StreamExt, stream};
 use sqlx::SqliteConnection;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     convert::Infallible,
     fs::File,
     io::{Read, Seek, Write},
@@ -50,7 +50,7 @@ pub async fn download(State(state): SharedState, Path(id): Path<String>) -> Resu
     let mut snapshot = state.db.begin().await?;
     let title = model_title(&mut snapshot, &id).await?;
     let originals: Vec<StoredFile> = sqlx::query_as(&format!(
-        "SELECT model_id, name, size, {FILE_STORAGE_PATH} AS storage_path
+        "SELECT model_id, name, size, folder, {FILE_STORAGE_PATH} AS storage_path
          FROM files WHERE model_id = ? ORDER BY position, id"
     ))
     .bind(&id)
@@ -106,7 +106,7 @@ fn build_archive(
     // Seekable, automatically cleaned up, and on the same writable filesystem
     // as the originals. Stored entries need no compression buffers or data descriptors.
     let mut zip = ZipWriter::new(tempfile::tempfile_in(root)?);
-    let mut used = HashSet::new();
+    let mut names = ArchiveDirectory::default();
     let mut buffer = vec![0; 64 * 1024];
     for original in originals {
         if cancel_check.is_closed() {
@@ -121,8 +121,11 @@ fn build_archive(
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Stored)
             .large_file(size >= u64::from(u32::MAX));
-        zip.start_file(entry_name(&original.name, &mut used), options)
-            .map_err(ApiError::internal)?;
+        zip.start_file(
+            names.file_path(original.folder.as_deref(), &original.name),
+            options,
+        )
+        .map_err(ApiError::internal)?;
         let mut remaining = size;
         while remaining != 0 {
             if cancel_check.is_closed() {
@@ -145,6 +148,38 @@ fn cancelled() -> ApiError {
     ApiError(StatusCode::SERVICE_UNAVAILABLE, "ZIP download cancelled.")
 }
 
+#[derive(Default)]
+struct ArchiveDirectory {
+    used: HashSet<String>,
+    folders: HashMap<String, (String, ArchiveDirectory)>,
+}
+
+impl ArchiveDirectory {
+    fn file_path(&mut self, folder: Option<&str>, label: &str) -> String {
+        let mut directory = self;
+        let mut path = String::new();
+        if let Some(folder) = folder {
+            for component in folder.split('/') {
+                // Reuse a directory for the exact same source label. Files and
+                // directories share a namespace on the extraction filesystem.
+                let (name, child) = directory
+                    .folders
+                    .entry(component.to_owned())
+                    .or_insert_with(|| {
+                        let stem = portable_stem(component, "folder");
+                        let name = unique_name(&stem, "", &mut directory.used);
+                        (name, ArchiveDirectory::default())
+                    });
+                path.push_str(name);
+                path.push('/');
+                directory = child;
+            }
+        }
+        path.push_str(&entry_name(label, &mut directory.used));
+        path
+    }
+}
+
 fn entry_name(label: &str, used: &mut HashSet<String>) -> String {
     // All supported upload extensions are ASCII and at most four letters.
     let (stem, extension) = label
@@ -156,7 +191,11 @@ fn entry_name(label: &str, used: &mut HashSet<String>) -> String {
         })
         .map_or((label, ""), |(stem, _)| (stem, &label[stem.len()..]));
     let stem = portable_stem(stem, "file");
-    let mut name = with_suffix(&stem, extension, "");
+    unique_name(&stem, extension, used)
+}
+
+fn unique_name(stem: &str, extension: &str, used: &mut HashSet<String>) -> String {
+    let mut name = with_suffix(stem, extension, "");
     let mut number = 2;
     // Account for both Unicode caseless comparison and filesystems that uppercase names.
     while !used.insert(
@@ -167,7 +206,7 @@ fn entry_name(label: &str, used: &mut HashSet<String>) -> String {
             .nfd()
             .collect(),
     ) {
-        name = with_suffix(&stem, extension, &format!(" ({number})"));
+        name = with_suffix(stem, extension, &format!(" ({number})"));
         number += 1;
     }
     name
@@ -233,6 +272,35 @@ mod tests {
             (".stl", "file.stl"),
         ] {
             assert_eq!(entry_name(label, &mut used), expected);
+        }
+    }
+
+    #[test]
+    fn nested_entries_keep_distinct_portable_paths() {
+        let mut names = ArchiveDirectory::default();
+        for (folder, label, expected) in [
+            (None, "left.stl", "left.stl"),
+            (None, "part.stl", "part.stl"),
+            (
+                Some("left.stl/CON"),
+                "part.stl",
+                "left.stl (2)/_CON/part.stl",
+            ),
+            (
+                Some("left.stl/CON"),
+                "PART.STL",
+                "left.stl (2)/_CON/PART (2).STL",
+            ),
+            (Some("LEFT.STL"), "part.stl", "LEFT.STL (3)/part.stl"),
+            (Some("right/sub"), "part.stl", "right/sub/part.stl"),
+            (Some("right"), "sub.txt", "right/sub.txt"),
+            (
+                Some("right/sub.txt"),
+                "part.stl",
+                "right/sub.txt (2)/part.stl",
+            ),
+        ] {
+            assert_eq!(names.file_path(folder, label), expected);
         }
     }
 
