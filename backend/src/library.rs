@@ -31,6 +31,8 @@ use tokio_util::io::ReaderStream;
 const PAGE_SIZE: i64 = 24;
 const MAX_FILES: usize = 32;
 const MAX_FILE_BYTES: i64 = 128 * 1024 * 1024;
+// Match the attachment preview limit in frontend/src/previewLimits.ts.
+const MAX_IMAGE_PREVIEW_BYTES: i64 = 24 * 1024 * 1024;
 const MAX_TITLE_CHARS: usize = 160;
 const MAX_NOTES_CHARS: usize = 4000;
 const MAX_TAGS: usize = 20;
@@ -173,6 +175,7 @@ pub struct ModelSummary {
     file_count: i64,
     #[sqlx(json)]
     preview_file: Option<ModelFile>,
+    preview_image_id: Option<i64>,
     #[sqlx(json)]
     category: Option<Category>,
     #[sqlx(json)]
@@ -586,6 +589,14 @@ pub async fn list(
                      OR lower(f.name) GLOB '*.step' OR lower(f.name) GLOB '*.stp'
                  ) ORDER BY f.position LIMIT 1
              ), 'null') AS preview_file,
+             (
+                 SELECT f.id FROM files f
+                 WHERE f.model_id = m.id AND f.size <= {MAX_IMAGE_PREVIEW_BYTES} AND (
+                     lower(f.name) GLOB '*.png' OR lower(f.name) GLOB '*.jpg'
+                     OR lower(f.name) GLOB '*.jpeg' OR lower(f.name) GLOB '*.webp'
+                     OR lower(f.name) GLOB '*.gif'
+                 ) ORDER BY f.position LIMIT 1
+             ) AS preview_image_id,
              CASE WHEN c.id IS NULL THEN 'null' ELSE json_object('id', c.id, 'name', c.name) END AS category,
              (SELECT json_group_array(tag ORDER BY tag) FROM model_tags WHERE model_id = m.id) AS tags
          FROM models m LEFT JOIN categories c ON c.id = m.category_id

@@ -24,6 +24,7 @@ type ModelSummary = {
   title: string;
   file_count: number;
   preview_file: ModelFile | null;
+  preview_image_id: number | null;
   tags: string[];
   category: Category | null;
 };
@@ -332,8 +333,9 @@ function LibraryPage() {
                   <li className="panel model-card" key={model.id}>
                     <a className="model-row" href={`/models/${model.id}`}>
                       <CardThumbnail
-                        key={model.preview_file?.id}
+                        key={`${model.preview_image_id}:${model.preview_file?.id}`}
                         file={model.preview_file ?? null}
+                        imageId={model.preview_image_id ?? null}
                         queue={thumbnails}
                       />
                       <strong className="model-title">{model.title}</strong>
