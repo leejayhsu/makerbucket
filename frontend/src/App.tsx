@@ -289,7 +289,6 @@ function LibraryPage() {
                         {model.category && (
                           <li>
                             <Badge
-                              rounded
                               className="tag-link"
                               render={
                                 <a
@@ -309,7 +308,6 @@ function LibraryPage() {
                           <li key={name}>
                             <Badge
                               color="teal"
-                              rounded
                               className="tag-link"
                               render={<a href={libraryUrl({ ...filters, tag: name })} />}
                             >
@@ -485,7 +483,6 @@ function CatalogPage({ kind }: { kind: "tag" | "category" }) {
                   <>
                     <Badge
                       color={isTag ? "teal" : undefined}
-                      rounded
                       className="tag-link"
                       render={
                         <a
@@ -566,7 +563,7 @@ function TagEditor({
           {tags.map((tag) => (
             <li key={tag}>
               <input type="hidden" name="tags" value={tag} />
-              <Badge color="teal" rounded className="tag-badge">
+              <Badge color="teal" className="tag-badge">
                 {tag}
                 <Badge.Close
                   aria-label={`Remove ${tag}`}
@@ -668,7 +665,7 @@ function CategoryEditor({
       <input type="hidden" name="category_id" value={category?.id ?? ""} />
       {category && (
         <div>
-          <Badge rounded className="tag-badge">
+          <Badge className="tag-badge">
             {category.name}
             <Badge.Close
               aria-label={`Remove category ${category.name}`}
