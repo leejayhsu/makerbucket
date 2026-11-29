@@ -5,7 +5,7 @@ use axum::{
     Json, Router,
     extract::DefaultBodyLimit,
     handler::Handler,
-    routing::{get, get_service},
+    routing::{get, get_service, post},
 };
 use library::AppState;
 use serde::Serialize;
@@ -39,16 +39,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         files: config.library,
         upload_slots: Semaphore::new(2),
     };
+    let upload_limit = DefaultBodyLimit::max(256 * 1024 * 1024);
     let api = Router::new()
         .route("/health", get(|| async { Json(Health { status: "ok" }) }))
         .route(
             "/models",
-            get(library::list)
-                .post(library::upload.layer(DefaultBodyLimit::max(256 * 1024 * 1024))),
+            get(library::list).post(library::upload.layer(upload_limit)),
         )
         .route(
             "/models/{id}",
             get(library::detail).patch(library::update_metadata),
+        )
+        .route(
+            "/models/{id}/files",
+            post(library::append_files.layer(upload_limit)),
         )
         .route("/files/{id}", get(library::download))
         .route("/tags", get(library::list_tags).post(library::create_tag))

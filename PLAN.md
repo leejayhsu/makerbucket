@@ -34,7 +34,8 @@ The prototype gets a file from disk into the 3D viewer first. The next library p
 - [x] Build the upload, browse, and model detail pages with Flux components.
 - [x] Verify that a failed multi-file upload leaves no partial catalog entry or staged files, and that concurrent uploads do not overwrite originals.
 - [x] Add model renaming and searchable notes. Verify migration of an existing library and that a stale edit cannot overwrite a newer save.
-- [ ] Append parts to existing models and delete files or models. Account for filesystem cleanup after interrupted writes and deletions.
+- [x] Append parts and attachments to existing models, publishing a whole batch together and enforcing the per-model file limit across concurrent appends.
+- [ ] Delete files or models. Reclaim unreferenced upload directories left by process crashes and account for interrupted deletions.
 - [x] Add manual model tags, tag search, and a browsable list of tags with exact library filtering.
 - [x] Manage the shared tag catalog and autocomplete existing tags when assigning them to a model.
 - [x] Add categories; let users manage them without AI and search or filter by them, including browsing uncategorized models.

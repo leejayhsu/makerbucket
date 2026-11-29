@@ -2,7 +2,7 @@
 
 Makerbucket is a self-hosted 3D-print model library for a household, based on [Thingport](https://github.com/TautvydasDerzinskas/Thingport). Everyone on the household network shares one library.
 
-**Status:** Working prototype. Upload STL, 3MF, STEP, and STP files together in one model, with optional PNG, JPEG, WebP, GIF, TXT, and Markdown attachments. Edit model names and notes, assign one category and multiple tags, preview parts and attachments, and download originals. Search by name, notes, filename, tag, or category; filter by tag or category; and sort by name or date added. Use **Tags** and **Categories** to manage and browse the shared labels. See the [project checklist](PLAN.md) for what’s next.
+**Status:** Working prototype. Upload STL, 3MF, STEP, and STP files together in one model, with optional PNG, JPEG, WebP, GIF, TXT, and Markdown attachments. Use **Add files** on a model page to append more parts or attachments. Edit model names and notes, assign one category and multiple tags, preview parts and attachments, and download originals. Search by name, notes, filename, tag, or category; filter by tag or category; and sort by name or date added. Use **Tags** and **Categories** to manage and browse the shared labels. See the [project checklist](PLAN.md) for what’s next.
 
 ## Run the prototype
 

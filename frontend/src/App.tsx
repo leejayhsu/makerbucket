@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "rea
 
 const Viewer = lazy(() => import("./Viewer"));
 const previewByteLimit = 24 * 1024 * 1024;
+const maxModelFiles = 32;
 
 type ModelFile = { id: number; name: string; size: number };
 type Category = { id: number; name: string };
@@ -108,6 +109,27 @@ function useResource<T>(url: string | null, version = 0) {
   return { data, error, setData };
 }
 
+function UploadFilePicker({ disabled, help }: { disabled: boolean; help: string }) {
+  return (
+    <>
+      <label htmlFor="files">3D files and attachments</label>
+      <input
+        id="files"
+        name="files"
+        type="file"
+        accept=".stl,.3mf,.step,.stp,.png,.jpg,.jpeg,.webp,.gif,.txt,.md"
+        aria-describedby="file-help"
+        multiple
+        required
+        disabled={disabled}
+      />
+      <p className="field-help" id="file-help">
+        {help} 128 MiB per file, 256 MiB per upload.
+      </p>
+    </>
+  );
+}
+
 function Upload() {
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
@@ -142,20 +164,10 @@ function Upload() {
           placeholder="Defaults to the first 3D filename"
           maxLength={160}
         />
-        <label htmlFor="files">3D files and attachments</label>
-        <input
-          id="files"
-          name="files"
-          type="file"
-          accept=".stl,.3mf,.step,.stp,.png,.jpg,.jpeg,.webp,.gif,.txt,.md"
-          aria-describedby="file-help"
-          multiple
-          required
+        <UploadFilePicker
+          disabled={uploading}
+          help={`Include at least one 3D file. Attach PNG, JPEG, WebP, GIF, TXT, or Markdown files. Up to ${maxModelFiles} files.`}
         />
-        <p className="field-help" id="file-help">
-          Include at least one 3D file. Attach PNG, JPEG, WebP, GIF, TXT, or Markdown files. Up to
-          32 files, 128 MiB each, 256 MiB per upload.
-        </p>
         {error && (
           <p className="error" role="alert">
             {error}
@@ -881,6 +893,71 @@ function FilePreview({ file }: { file: ModelFile }) {
   );
 }
 
+function AppendFiles({ model, onSave }: { model: Model; onSave: (files: ModelFile[]) => void }) {
+  const [uploading, setUploading] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const remaining = maxModelFiles - model.files.length;
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const body = new FormData(form);
+    const count = body.getAll("files").length;
+    setError("");
+    setMessage("");
+    if (count > remaining) {
+      setError(`Choose at most ${remaining} ${remaining === 1 ? "file" : "files"}.`);
+      return;
+    }
+
+    setUploading(true);
+    try {
+      const { files } = await request<{ files: ModelFile[] }>(`/api/models/${model.id}/files`, {
+        method: "POST",
+        body,
+      });
+      form.reset();
+      onSave(files);
+      setMessage(count === 1 ? "1 file added." : `${count} files added.`);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not add files.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div className="append-files">
+      {remaining > 0 ? (
+        <form
+          onSubmit={submit}
+          onChange={() => {
+            setError("");
+            setMessage("");
+          }}
+        >
+          <UploadFilePicker
+            disabled={uploading}
+            help={`Add up to ${remaining} more ${remaining === 1 ? "file" : "files"} to this model.`}
+          />
+          <Button variant="primary" type="submit" disabled={uploading}>
+            {uploading ? "Adding files…" : "Add files"}
+          </Button>
+        </form>
+      ) : (
+        <p className="field-help">This model has the maximum of {maxModelFiles} files.</p>
+      )}
+      {message && <p role="status">{message}</p>}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function ModelPage({ id }: { id: string }) {
   const { data, error, setData } = useResource<Model>(`/api/models/${id}`);
   const [selected, setSelected] = useState<number>();
@@ -953,6 +1030,10 @@ function ModelPage({ id }: { id: string }) {
                 </li>
               ))}
             </ul>
+            <AppendFiles
+              model={data}
+              onSave={(files) => setData((current) => current && { ...current, files })}
+            />
           </section>
         </div>
       )}

@@ -218,12 +218,14 @@
     margin-block-start: 1rem;
   }
   .upload-panel form,
+  .append-files form,
   .metadata-panel form {
     display: grid;
     gap: 0.5rem;
     margin-block-start: 1rem;
   }
   .upload-panel label,
+  .append-files label,
   .metadata-panel label {
     font-size: 0.9rem;
     font-weight: 650;
@@ -242,11 +244,11 @@
   .upload-panel label span {
     font-weight: 400;
   }
-  .upload-panel input[type="file"] {
+  input[type="file"] {
     max-width: 100%;
     font-size: 0.875rem;
   }
-  .upload-panel input::file-selector-button {
+  input::file-selector-button {
     padding: 0.35rem 0.65rem;
     margin-inline-end: 0.5rem;
     border-radius: 0.4rem;
@@ -276,6 +278,16 @@
   }
   .part-actions {
     margin-block-start: 0.45rem;
+  }
+  .append-files {
+    border-top: 1px solid #dce5e8;
+    padding-block-start: 0.75rem;
+  }
+  .append-files form {
+    margin-block-start: 0;
+  }
+  .append-files [role] {
+    margin-block-start: 0.5rem;
   }
   .attachment-preview {
     overflow-wrap: anywhere;

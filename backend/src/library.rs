@@ -10,8 +10,12 @@ use axum::{
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
-use std::{path::PathBuf, sync::Arc};
+use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
+use std::{
+    path::{Path as FsPath, PathBuf},
+    sync::Arc,
+};
+use tempfile::TempDir;
 use tokio::{fs, io::AsyncWriteExt, sync::Semaphore};
 use tokio_util::io::ReaderStream;
 
@@ -185,6 +189,11 @@ const SELECT_METADATA: &str = "SELECT m.id, m.title, m.notes, m.revision,
 pub struct ModelDetail {
     #[serde(flatten)]
     metadata: ModelMetadata,
+    files: Vec<ModelFile>,
+}
+
+#[derive(Serialize)]
+struct ModelFiles {
     files: Vec<ModelFile>,
 }
 
@@ -584,12 +593,17 @@ pub async fn detail(
         .fetch_optional(&state.db)
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Model not found."))?;
-    let files =
-        sqlx::query_as("SELECT id, name, size FROM files WHERE model_id = ? ORDER BY position")
-            .bind(&id)
-            .fetch_all(&state.db)
-            .await?;
+    let files = model_files(&id, &mut *state.db.acquire().await?).await?;
     Ok(Json(ModelDetail { metadata, files }))
+}
+
+async fn model_files(id: &str, connection: &mut SqliteConnection) -> Result<Vec<ModelFile>> {
+    Ok(
+        sqlx::query_as("SELECT id, name, size FROM files WHERE model_id = ? ORDER BY position")
+            .bind(id)
+            .fetch_all(connection)
+            .await?,
+    )
 }
 
 pub async fn update_metadata(
@@ -709,32 +723,144 @@ fn require_same_origin(headers: &HeaderMap) -> Result<()> {
 pub async fn upload(
     State(state): SharedState,
     headers: HeaderMap,
-    mut form: Multipart,
+    form: Multipart,
 ) -> Result<impl IntoResponse> {
     require_same_origin(&headers)?;
-    let _permit = state.upload_slots.try_acquire().map_err(|_| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Uploads are busy. Please try again.",
-        )
-    })?;
+    let _permit = upload_slot(&state)?;
     let directory = tempfile::Builder::new()
         .prefix("model-")
         .rand_bytes(16)
         .tempdir_in(&state.files)?;
-    let id = directory
-        .path()
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
+    let id = directory_name(&directory).to_owned();
+    let (mut title, received) = receive_upload(form, directory.path(), true).await?;
+    let first = received
+        .iter()
+        .find(|file| file.format.is_geometry())
+        .ok_or(ApiError::bad_request(
+            "Include at least one STL, 3MF, STEP, or STP file.",
+        ))?;
+    if title.is_empty() {
+        title = first
+            .name
+            .rsplit_once('.')
+            .map_or(first.name.as_str(), |(stem, _)| stem)
+            .trim()
+            .chars()
+            .take(MAX_TITLE_CHARS)
+            .collect();
+        if title.is_empty() {
+            title = "Untitled model".into();
+        }
+    }
+
+    let mut transaction = state.db.begin().await?;
+    sqlx::query("INSERT INTO models (id, title) VALUES (?, ?)")
+        .bind(&id)
+        .bind(&title)
+        .execute(&mut *transaction)
+        .await?;
+    insert_files(&mut transaction, &id, 0, None, received).await?;
+    let files = model_files(&id, &mut transaction).await?;
+    commit_upload(directory, transaction).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ModelDetail {
+            metadata: ModelMetadata {
+                id,
+                title,
+                notes: String::new(),
+                revision: 0,
+                category: None,
+                tags: Vec::new(),
+            },
+            files,
+        }),
+    ))
+}
+
+pub async fn append_files(
+    State(state): SharedState,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    form: Multipart,
+) -> Result<impl IntoResponse> {
+    const MODEL_NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND, "Model not found.");
+
+    require_same_origin(&headers)?;
+    let _permit = upload_slot(&state)?;
+    let id: String = sqlx::query_scalar("SELECT id FROM models WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(MODEL_NOT_FOUND)?;
+    // Keep each batch in its own directory so publishing only changes SQLite and
+    // duplicate filenames never overwrite existing originals.
+    let directory = tempfile::Builder::new()
+        .prefix("append-")
+        .rand_bytes(16)
+        .tempdir_in(state.files.join(&id))?;
+    let (_, received) = receive_upload(form, directory.path(), false).await?;
+    if received.is_empty() {
+        return Err(ApiError::bad_request("Choose at least one file to add."));
+    }
+
+    // Take the write lock before reading the count and next position so concurrent
+    // appends cannot reserve the same positions or exceed the per-model limit.
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let (count, position): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(f.id), COALESCE(MAX(f.position) + 1, 0)
+         FROM models m LEFT JOIN files f ON f.model_id = m.id WHERE m.id = ? GROUP BY m.id",
+    )
+    .bind(&id)
+    .fetch_optional(&mut *transaction)
+    .await?
+    .ok_or(MODEL_NOT_FOUND)?;
+    if count as usize + received.len() > MAX_FILES {
+        return Err(ApiError::bad_request("Upload at most 32 files per model."));
+    }
+    insert_files(
+        &mut transaction,
+        &id,
+        position,
+        Some(directory_name(&directory)),
+        received,
+    )
+    .await?;
+    let files = model_files(&id, &mut transaction).await?;
+    commit_upload(directory, transaction).await?;
+    Ok((StatusCode::CREATED, Json(ModelFiles { files })))
+}
+
+fn upload_slot(state: &AppState) -> Result<tokio::sync::SemaphorePermit<'_>> {
+    state.upload_slots.try_acquire().map_err(|_| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Uploads are busy. Please try again.",
+        )
+    })
+}
+
+fn directory_name(directory: &TempDir) -> &str {
+    directory.path().file_name().unwrap().to_str().unwrap()
+}
+
+struct UploadedFile {
+    name: String,
+    size: i64,
+    format: FileFormat,
+}
+
+async fn receive_upload(
+    mut form: Multipart,
+    directory: &FsPath,
+    allow_title: bool,
+) -> Result<(String, Vec<UploadedFile>)> {
     let mut received = Vec::new();
     let mut title = String::new();
 
     while let Some(mut field) = form.next_field().await? {
         match field.name() {
-            Some("title") => {
+            Some("title") if allow_title => {
                 let mut bytes = Vec::new();
                 while let Some(chunk) = field.chunk().await? {
                     if bytes.len() + chunk.len() > MAX_TITLE_CHARS * 4 {
@@ -754,86 +880,55 @@ pub async fn upload(
                 if received.len() == MAX_FILES {
                     return Err(ApiError::bad_request("Upload at most 32 files per model."));
                 }
-                let path = directory.path().join(received.len().to_string());
+                let path = directory.join(received.len().to_string());
                 received.push(write_upload_file(field, path).await?);
             }
             _ => return Err(ApiError::bad_request("Unexpected upload field.")),
         }
     }
+    Ok((title, received))
+}
 
-    let first = received
-        .iter()
-        .find(|(_, _, format)| format.is_geometry())
-        .ok_or(ApiError::bad_request(
-            "Include at least one STL, 3MF, STEP, or STP file.",
-        ))?;
-    if title.is_empty() {
-        title = first
-            .0
-            .rsplit_once('.')
-            .map_or(first.0.as_str(), |(stem, _)| stem)
-            .trim()
-            .chars()
-            .take(MAX_TITLE_CHARS)
-            .collect();
-        if title.is_empty() {
-            title = "Untitled model".into();
-        }
-    }
-
-    let mut transaction = state.db.begin().await?;
-    sqlx::query("INSERT INTO models (id, title) VALUES (?, ?)")
-        .bind(&id)
-        .bind(&title)
+async fn insert_files(
+    transaction: &mut SqliteConnection,
+    id: &str,
+    position: i64,
+    batch: Option<&str>,
+    received: Vec<UploadedFile>,
+) -> Result<()> {
+    for (index, file) in received.into_iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO files (model_id, position, name, size, storage_path)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(position + index as i64)
+        .bind(file.name)
+        .bind(file.size)
+        .bind(batch.map(|batch| format!("{batch}/{index}")))
         .execute(&mut *transaction)
         .await?;
-    let mut files = Vec::with_capacity(received.len());
-    for (position, (name, size, _)) in received.into_iter().enumerate() {
-        let file_id =
-            sqlx::query("INSERT INTO files (model_id, position, name, size) VALUES (?, ?, ?, ?)")
-                .bind(&id)
-                .bind(position as i64)
-                .bind(&name)
-                .bind(size)
-                .execute(&mut *transaction)
-                .await?
-                .last_insert_rowid();
-        files.push(ModelFile {
-            id: file_id,
-            name,
-            size,
-        });
     }
+    Ok(())
+}
+
+async fn commit_upload(
+    directory: TempDir,
+    transaction: Transaction<'static, Sqlite>,
+) -> Result<()> {
     // Finish publishing even if the HTTP request goes away during SQLite's commit.
     tokio::spawn(async move {
         // If shutdown interrupts the commit, leave the originals intact; SQLite may
         // already have published their records.
         let _path = directory.keep();
-        transaction.commit().await?;
-        Ok::<_, sqlx::Error>((
-            StatusCode::CREATED,
-            Json(ModelDetail {
-                metadata: ModelMetadata {
-                    id,
-                    title,
-                    notes: String::new(),
-                    revision: 0,
-                    category: None,
-                    tags: Vec::new(),
-                },
-                files,
-            }),
-        ))
+        transaction.commit().await
     })
     .await
     .map_err(ApiError::internal)?
     .map_err(ApiError::from)
 }
 
-async fn write_upload_file(
-    mut field: Field<'_>,
-    path: PathBuf,
-) -> Result<(String, i64, FileFormat)> {
+async fn write_upload_file(mut field: Field<'_>, path: PathBuf) -> Result<UploadedFile> {
     let name = field.file_name().unwrap_or_default().to_owned();
     if name.len() > 255 || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
         return Err(ApiError::bad_request("Choose files with valid filenames."));
@@ -866,17 +961,19 @@ async fn write_upload_file(
     }
     output.flush().await?;
     output.sync_all().await?;
-    Ok((name, size, format))
+    Ok(UploadedFile { name, size, format })
 }
 
 pub async fn download(State(state): SharedState, Path(id): Path<i64>) -> Result<Response> {
-    let (model_id, position, name, size): (String, i64, String, i64) =
-        sqlx::query_as("SELECT model_id, position, name, size FROM files WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&state.db)
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND, "File not found."))?;
-    let file = fs::File::open(state.files.join(model_id).join(position.to_string())).await?;
+    let (model_id, name, size, storage_path): (String, String, i64, String) = sqlx::query_as(
+        "SELECT model_id, name, size, COALESCE(storage_path, CAST(position AS TEXT))
+         FROM files WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or(ApiError(StatusCode::NOT_FOUND, "File not found."))?;
+    let file = fs::File::open(state.files.join(model_id).join(storage_path)).await?;
     let disposition = format!(
         "attachment; filename*=UTF-8''{}",
         utf8_percent_encode(&name, NON_ALPHANUMERIC)
