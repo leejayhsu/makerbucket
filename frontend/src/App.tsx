@@ -78,12 +78,16 @@ function Pagination({
   );
 }
 
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
+async function checkedRequest(url: string, options?: RequestInit) {
   const response = await fetch(url, options);
   if (!response.ok) {
     throw new Error((await response.text()) || `Request failed (${response.status}).`);
   }
-  return response.json();
+  return response;
+}
+
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  return (await checkedRequest(url, options)).json();
 }
 
 function useResource<T>(url: string | null, version = 0) {
@@ -750,6 +754,8 @@ function ModelDetails({
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -777,6 +783,21 @@ function ModelDetails({
       setError(failure instanceof Error ? failure.message : "Saving failed.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function deleteModel() {
+    if (!window.confirm(`Permanently delete “${model.title}” and all its files and attachments?`)) {
+      return;
+    }
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await checkedRequest(`/api/models/${model.id}`, { method: "DELETE" });
+      window.location.replace("/");
+    } catch (failure) {
+      setDeleteError(failure instanceof Error ? failure.message : "Could not delete the model.");
+      setDeleting(false);
     }
   }
 
@@ -810,7 +831,7 @@ function ModelDetails({
         />
         <TagEditor initialTags={model.tags} disabled={saving} onChange={() => setSaved(false)} />
         <div className="part-actions">
-          <Button variant="primary" type="submit" disabled={saving}>
+          <Button variant="primary" type="submit" disabled={saving || deleting}>
             {saving ? "Saving…" : "Save details"}
           </Button>
           {saved && <p role="status">Details saved.</p>}
@@ -821,6 +842,16 @@ function ModelDetails({
           </p>
         )}
       </form>
+      <div className="model-delete">
+        <Button type="button" disabled={saving || deleting} onClick={deleteModel}>
+          {deleting ? "Deleting…" : "Delete model"}
+        </Button>
+        {deleteError && (
+          <p className="error" role="alert">
+            {deleteError}
+          </p>
+        )}
+      </div>
     </section>
   );
 }

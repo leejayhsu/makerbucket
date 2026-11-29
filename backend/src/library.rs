@@ -12,6 +12,7 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 use std::{
+    io::ErrorKind,
     path::{Path as FsPath, PathBuf},
     sync::Arc,
 };
@@ -106,6 +107,9 @@ impl FileFormat {
 
 type SharedState = State<Arc<AppState>>;
 type Result<T> = std::result::Result<T, ApiError>;
+
+const MODEL_NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND, "Model not found.");
+const FILE_NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND, "File not found.");
 
 pub struct ApiError(StatusCode, &'static str);
 
@@ -588,13 +592,78 @@ pub async fn detail(
     State(state): SharedState,
     Path(id): Path<String>,
 ) -> Result<Json<ModelDetail>> {
+    let mut transaction = state.db.begin().await?;
     let metadata = sqlx::query_as(SELECT_METADATA)
         .bind(&id)
-        .fetch_optional(&state.db)
+        .fetch_optional(&mut *transaction)
         .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "Model not found."))?;
-    let files = model_files(&id, &mut *state.db.acquire().await?).await?;
+        .ok_or(MODEL_NOT_FOUND)?;
+    let files = model_files(&id, &mut transaction).await?;
+    transaction.commit().await?;
     Ok(Json(ModelDetail { metadata, files }))
+}
+
+pub async fn delete_model(
+    State(state): SharedState,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<StatusCode> {
+    require_same_origin(&headers)?;
+    let mut transaction = state.db.begin().await?;
+    let id: String = sqlx::query_scalar("DELETE FROM models WHERE id = ? RETURNING id")
+        .bind(id)
+        .fetch_optional(&mut *transaction)
+        .await?
+        .ok_or(MODEL_NOT_FOUND)?;
+    // Record the directory in the same transaction that removes its catalog
+    // entry. A crash can leave cleanup pending, but can't leave a visible model
+    // pointing at files this deletion removed.
+    sqlx::query("INSERT INTO pending_model_deletions (model_id) VALUES (?)")
+        .bind(&id)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    clean_deleted_model(&state, &id).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn resume_model_deletions(state: &AppState) -> std::result::Result<(), sqlx::Error> {
+    let mut after = String::new();
+    loop {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT model_id FROM pending_model_deletions WHERE model_id > ?
+             ORDER BY model_id LIMIT ?",
+        )
+        .bind(&after)
+        .bind(PAGE_SIZE)
+        .fetch_all(&state.db)
+        .await?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        for id in ids {
+            clean_deleted_model(state, &id).await;
+            after = id;
+        }
+    }
+}
+
+async fn clean_deleted_model(state: &AppState, id: &str) {
+    match fs::remove_dir_all(state.files.join(id)).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            eprintln!("Could not remove deleted model {id}: {error}");
+            return;
+        }
+    }
+    if let Err(error) = sqlx::query("DELETE FROM pending_model_deletions WHERE model_id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await
+    {
+        eprintln!("Could not clear pending deletion for model {id}: {error}");
+    }
 }
 
 async fn model_files(id: &str, connection: &mut SqliteConnection) -> Result<Vec<ModelFile>> {
@@ -648,7 +717,7 @@ pub async fn update_metadata(
                 "This model was edited elsewhere. Reload before saving again.",
             )
         } else {
-            ApiError(StatusCode::NOT_FOUND, "Model not found.")
+            MODEL_NOT_FOUND
         });
     }
 
@@ -784,8 +853,6 @@ pub async fn append_files(
     headers: HeaderMap,
     form: Multipart,
 ) -> Result<impl IntoResponse> {
-    const MODEL_NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND, "Model not found.");
-
     require_same_origin(&headers)?;
     let _permit = upload_slot(&state)?;
     let id: String = sqlx::query_scalar("SELECT id FROM models WHERE id = ?")
@@ -798,7 +865,11 @@ pub async fn append_files(
     let directory = tempfile::Builder::new()
         .prefix("append-")
         .rand_bytes(16)
-        .tempdir_in(state.files.join(&id))?;
+        .tempdir_in(state.files.join(&id))
+        .map_err(|error| match error.kind() {
+            ErrorKind::NotFound => MODEL_NOT_FOUND,
+            _ => error.into(),
+        })?;
     let (_, received) = receive_upload(form, directory.path(), false).await?;
     if received.is_empty() {
         return Err(ApiError::bad_request("Choose at least one file to add."));
@@ -972,8 +1043,13 @@ pub async fn download(State(state): SharedState, Path(id): Path<i64>) -> Result<
     .bind(id)
     .fetch_optional(&state.db)
     .await?
-    .ok_or(ApiError(StatusCode::NOT_FOUND, "File not found."))?;
-    let file = fs::File::open(state.files.join(model_id).join(storage_path)).await?;
+    .ok_or(FILE_NOT_FOUND)?;
+    let file = fs::File::open(state.files.join(model_id).join(storage_path))
+        .await
+        .map_err(|error| match error.kind() {
+            ErrorKind::NotFound => FILE_NOT_FOUND,
+            _ => error.into(),
+        })?;
     let disposition = format!(
         "attachment; filename*=UTF-8''{}",
         utf8_percent_encode(&name, NON_ALPHANUMERIC)

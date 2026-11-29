@@ -39,6 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         files: config.library,
         upload_slots: Semaphore::new(2),
     };
+    library::resume_model_deletions(&state).await?;
     let upload_limit = DefaultBodyLimit::max(256 * 1024 * 1024);
     let api = Router::new()
         .route("/health", get(|| async { Json(Health { status: "ok" }) }))
@@ -48,7 +49,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/models/{id}",
-            get(library::detail).patch(library::update_metadata),
+            get(library::detail)
+                .patch(library::update_metadata)
+                .delete(library::delete_model),
         )
         .route(
             "/models/{id}/files",
