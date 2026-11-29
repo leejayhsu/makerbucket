@@ -30,6 +30,8 @@ type ModelSummary = {
 type ModelPage = { models: ModelSummary[]; has_more: boolean };
 type Tag = { id: number; tag: string; model_count: number };
 type TagPage = { tags: Tag[]; has_more: boolean };
+type TagReference = Pick<Tag, "id" | "tag">;
+type TagMergeImpact = { model_count: number };
 type CategoryPage = { categories: (Category & { model_count: number })[]; has_more: boolean };
 
 const sortOptions = {
@@ -379,6 +381,7 @@ function CatalogPage({ kind }: { kind: "tag" | "category" }) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [status, setStatus] = useState("");
+  const [merging, setMerging] = useState(false);
 
   async function changeEntry(method: "POST" | "PATCH" | "DELETE", name: string, id?: number) {
     setBusy(true);
@@ -462,6 +465,28 @@ function CatalogPage({ kind }: { kind: "tag" | "category" }) {
           </p>
         )}
       </form>
+      {isTag &&
+        (merging ? (
+          <TagMerge
+            onCancel={() => setMerging(false)}
+            onMerged={(destination) => {
+              setMerging(false);
+              setVersion((current) => current + 1);
+              setStatus(`Merged tags into “${destination}”.`);
+            }}
+          />
+        ) : (
+          <Button
+            type="button"
+            onClick={() => {
+              setStatus("");
+              setActionError("");
+              setMerging(true);
+            }}
+          >
+            Start a tag merge
+          </Button>
+        ))}
       {error && (
         <p className="panel error" role="alert">
           {error}
@@ -558,6 +583,201 @@ function CatalogPage({ kind }: { kind: "tag" | "category" }) {
         </>
       )}
     </>
+  );
+}
+
+function MergeTagPicker({
+  id,
+  label,
+  excluded,
+  disabled,
+  onPick,
+}: {
+  id: string;
+  label: string;
+  excluded: TagReference[];
+  disabled: boolean;
+  onPick: (tag: TagReference) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const search = draft.trim().toLowerCase();
+  const tooLong = [...search].length > 48;
+  const { data, error } = useResource<TagPage>(
+    tooLong ? null : `/api/tags?${new URLSearchParams({ q: search })}`,
+  );
+  const options = (tooLong ? [] : (data?.tags ?? [])).filter(
+    (option) => option.tag.includes(search) && !excluded.some((tag) => option.id === tag.id),
+  );
+
+  return (
+    <>
+      <label htmlFor={id}>{label}</label>
+      <Combobox.Root<Tag>
+        items={options}
+        filter={null}
+        itemToStringLabel={(item) => item.tag}
+        itemToStringValue={(item) => String(item.id)}
+        value={null}
+        inputValue={draft}
+        disabled={disabled}
+        onInputValueChange={setDraft}
+        onValueChange={(item) => {
+          if (item) {
+            onPick({ id: item.id, tag: item.tag });
+            setDraft("");
+          }
+        }}
+      >
+        <Combobox.Input id={id} render={<Input />} placeholder="Find an existing tag" />
+        <Combobox.Portal>
+          <Combobox.Positioner className="tag-options-positioner" sideOffset={4}>
+            <Combobox.Popup className="panel tag-options">
+              <Combobox.Empty>
+                {tooLong ? "Tag search is limited to 48 characters." : error || "No matching tags."}
+              </Combobox.Empty>
+              <Combobox.List>
+                {(tag: Tag) => (
+                  <Combobox.Item className="tag-option" key={tag.id} value={tag}>
+                    {tag.tag}
+                  </Combobox.Item>
+                )}
+              </Combobox.List>
+            </Combobox.Popup>
+          </Combobox.Positioner>
+        </Combobox.Portal>
+      </Combobox.Root>
+    </>
+  );
+}
+
+function TagMerge({
+  onCancel,
+  onMerged,
+}: {
+  onCancel: () => void;
+  onMerged: (destination: string) => void;
+}) {
+  const [destination, setDestination] = useState<TagReference>();
+  const [sources, setSources] = useState<TagReference[]>([]);
+  const [impact, setImpact] = useState<TagMergeImpact>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (impact) reviewHeading.current?.focus();
+  }, [impact]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!destination || !sources.length || busy) return;
+
+    setBusy(true);
+    setError("");
+    try {
+      const result = await request<TagMergeImpact>(
+        impact ? "/api/tags/merge" : "/api/tags/merge/preview",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ destination, sources, ...impact }),
+        },
+      );
+      if (impact) onMerged(destination.tag);
+      else setImpact(result);
+    } catch (failure) {
+      setImpact(undefined);
+      setError(failure instanceof Error ? failure.message : "Could not merge tags.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="panel tag-form" aria-label="Tag merge" onSubmit={submit}>
+      {impact ? (
+        <>
+          <h2 ref={reviewHeading} tabIndex={-1}>
+            Review tag merge
+          </h2>
+          <p>
+            Keep: <strong>{destination?.tag}</strong>
+          </p>
+          <p>Delete these source tags:</p>
+          <ul className="tag-list">
+            {sources.map((tag) => (
+              <li key={tag.id}>
+                <Badge color="teal">{tag.tag}</Badge>
+              </li>
+            ))}
+          </ul>
+          <p>
+            The kept tag will be on {impact.model_count}{" "}
+            {impact.model_count === 1 ? "model" : "models"}. Models, files, categories, and other
+            tags are kept. This merge cannot be undone.
+          </p>
+        </>
+      ) : (
+        <>
+          <h2>Merge shared tags</h2>
+          <p>Choose the tag to keep and up to 24 source tags to replace with it.</p>
+          {destination && (
+            <p>
+              Keeping: <strong>{destination.tag}</strong>
+            </p>
+          )}
+          <MergeTagPicker
+            id="merge-destination"
+            label={destination ? "Replace the destination tag" : "Destination tag to keep"}
+            excluded={destination ? [...sources, destination] : sources}
+            disabled={busy}
+            onPick={setDestination}
+          />
+          {sources.length > 0 && (
+            <ul className="tag-list" aria-label="Selected source tags">
+              {sources.map((tag) => (
+                <li key={tag.id}>
+                  <Badge color="teal" className="tag-badge">
+                    {tag.tag}
+                    <Badge.Close
+                      type="button"
+                      aria-label={`Remove ${tag.tag} from sources`}
+                      disabled={busy}
+                      onClick={() => setSources(sources.filter((source) => source.id !== tag.id))}
+                    />
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          )}
+          <MergeTagPicker
+            id="merge-source"
+            label="Source tags to replace"
+            excluded={destination ? [...sources, destination] : sources}
+            disabled={busy || sources.length >= 24}
+            onPick={(tag) => setSources([...sources, tag])}
+          />
+        </>
+      )}
+      <div className="tag-admin-actions">
+        <Button type="submit" variant="primary" disabled={busy || !destination || !sources.length}>
+          {impact ? "Merge tags" : "Review merge"}
+        </Button>
+        {impact && (
+          <Button type="button" disabled={busy} onClick={() => setImpact(undefined)}>
+            Back to selection
+          </Button>
+        )}
+        <Button type="button" disabled={busy} onClick={onCancel}>
+          Cancel merge
+        </Button>
+      </div>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </form>
   );
 }
 

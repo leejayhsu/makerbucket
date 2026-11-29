@@ -8,6 +8,8 @@ On a model page, use **Download all as ZIP** to save all parts and attachments t
 
 Use **Delete** next to a part or attachment to remove it from a model. Each model must keep at least one 3D file. To remove an entire model, choose **Delete model** under **Model details**. This permanently deletes its parts and attachments and leaves shared tags and categories available for other models.
 
+On **Tags**, choose **Start a tag merge**, pick an existing tag to keep and up to 24 source tags, then choose **Review merge**. The review lists which tags will be deleted and how many distinct models will have the kept tag. Confirming replaces the source tags across the shared library without deleting any models or files or changing categories. A merge cannot be undone.
+
 ## Run the prototype
 
 From the project root, with current stable Rust and Node.js 24 LTS (see `.nvmrc`; Node.js 22.12+ also works):

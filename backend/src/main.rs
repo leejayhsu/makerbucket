@@ -7,7 +7,7 @@ use axum::{
     handler::Handler,
     routing::{delete, get, get_service, post},
 };
-use library::{AppState, organization};
+use library::{AppState, organization, tag_merge};
 use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use std::sync::Arc;
@@ -79,6 +79,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/files/{id}", get(library::download))
         .route("/tags", get(library::list_tags).post(library::create_tag))
+        .route(
+            "/tags/merge/preview",
+            post(tag_merge::preview).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/tags/merge",
+            post(tag_merge::apply).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route(
             "/tags/{id}",
             axum::routing::patch(library::rename_tag).delete(library::delete_tag),
