@@ -21,6 +21,7 @@ import {
   Bars2Icon,
   CheckIcon,
   ChevronDownIcon,
+  CircleStackIcon,
   FolderIcon,
   HeartIcon,
   HomeIcon,
@@ -33,6 +34,7 @@ import {
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { CardThumbnail } from "./CardThumbnail";
 import { previewByteLimit } from "./previewLimits";
+import { StoragePage } from "./StoragePage";
 import { ThumbnailQueue } from "./thumbnailQueue";
 import { UploadFilePicker, uploadBody, type QueuedFile } from "./UploadFilePicker";
 
@@ -2368,9 +2370,10 @@ export function App() {
   const path = window.location.pathname;
   const model = /^\/models\/([a-zA-Z0-9-]+)$/.exec(path);
   const catalog = path === "/tags" ? "tag" : path === "/categories" ? "category" : null;
+  const isStorage = path === "/storage";
   const params = new URLSearchParams(window.location.search);
   const filters = readLibraryFilters(params);
-  const isLibrary = !model && !catalog;
+  const isLibrary = !model && !catalog && !isStorage;
   const navItems = [
     {
       label: "Library",
@@ -2380,6 +2383,7 @@ export function App() {
     },
     { label: "Tags", icon: TagIcon, href: "/tags", current: catalog === "tag" },
     { label: "Categories", icon: FolderIcon, href: "/categories", current: catalog === "category" },
+    { label: "Storage", icon: CircleStackIcon, href: "/storage", current: isStorage },
   ];
   const logo = <span aria-hidden="true">M</span>;
   const logoClassName = "bg-[#14665a] text-sm font-bold text-white";
@@ -2433,6 +2437,8 @@ export function App() {
           <ModelPage id={model[1]} />
         ) : catalog ? (
           <CatalogPage kind={catalog} />
+        ) : isStorage ? (
+          <StoragePage />
         ) : (
           <LibraryPage filters={filters} page={currentPage(params)} />
         )}

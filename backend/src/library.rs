@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod organization;
+pub mod storage;
 pub mod tag_merge;
 
 use axum::{

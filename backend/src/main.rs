@@ -54,6 +54,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let upload_limit = DefaultBodyLimit::max(256 * 1024 * 1024);
     let api = Router::new()
         .route("/health", get(|| async { Json(Health { status: "ok" }) }))
+        .route("/storage", get(library::storage::usage))
         .route(
             "/models",
             get(library::list).post(library::upload.layer(upload_limit)),
@@ -113,6 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/", index.clone())
         .route("/tags", index.clone())
         .route("/categories", index.clone())
+        .route("/storage", index.clone())
         .route("/models/{id}", index)
         .nest_service("/assets", ServeDir::new(config.web.join("assets")));
 

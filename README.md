@@ -16,6 +16,8 @@ Use the trash can next to a part or attachment to remove it from a model. Each m
 
 On **Tags**, choose **Start a tag merge**, pick an existing tag to keep and up to 24 source tags, then choose **Review merge**. The review lists which tags will be deleted and how many distinct models will have the kept tag. Confirming replaces the source tags across the shared library without deleting any models or files or changing categories. A merge cannot be undone.
 
+Open **Storage** to see the library's file counts and original sizes, split by 3D parts and attachments.
+
 ## Run the prototype
 
 From the project root, with current stable Rust and Node.js 24 LTS (see `.nvmrc`; Node.js 22.12+ also works):
