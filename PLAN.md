@@ -7,7 +7,7 @@ Goal: run a lightweight 3D-print model library on the existing homeserver. A fam
 | Area | Initial approach |
 | --- | --- |
 | HTTP | One stable Rust binary using Tokio, Axum, and Tower HTTP. Serve `/api` and the Vite production build from the same origin. Use Vite's development proxy for local UI work. |
-| Data | SQLx with SQLite and versioned migrations. Enable foreign keys, use WAL and a small connection pool, and keep the database and files under one persistent data directory. |
+| Data | SQLx with SQLite and versioned migrations. Enable foreign keys and use WAL and a small connection pool. Default native installs keep the database and files under one directory; Docker uses separate host bind mounts for config/database and originals. |
 | Library | One shared catalog. A model has a title, optional notes and category, zero or more tags, and one or more STL, 3MF, or STEP/STP files with optional picture and text attachments. Start with flat categories and use tags for cross-cutting groups. |
 | Originals | Store files on disk under generated keys. Retain their original names as metadata and stream uploads and downloads. |
 | Frontend | React 19+, TypeScript, Vite 8 with Rolldown, the official React plugin, Oxlint, Oxfmt, and Tailwind CSS 4.2+. Use `@fluxui-dev/react` and `FluxProvider` as described in the [Vite installation guide](https://fluxui.dev/react/docs/installation). |
@@ -64,6 +64,7 @@ Thingport's `backend/src/services/aiCategorizationService.ts` provides the refer
 - [x] Document how to build and run the prototype as one service with a persistent data directory and a LAN-only address.
 - [x] Run the prototype on the homeserver's LAN address. Verify the live UI from the host and exercise the core flows with a separate test library.
 - [x] Test the documented stopped-service backup and restore to a separate data directory.
+- [x] Add a Docker Compose deployment with separate `/config` and library bind mounts and document USB mount ordering and migration.
 - [ ] Measure idle and peak server and browser memory with representative models, then tune page size, concurrency, and preview limits.
 - [ ] Verify the full library, metadata, and AI review workflows from another device on the LAN.
 

@@ -20,10 +20,61 @@ Open <http://127.0.0.1:28473>. To let family devices connect, set `MAKERBUCKET_L
 | Setting | Default (relative to the working directory where applicable) |
 | --- | --- |
 | `MAKERBUCKET_LISTEN` | `127.0.0.1:28473` |
-| `MAKERBUCKET_DATA_DIR` | `data/` |
+| `MAKERBUCKET_DATA_DIR` | `data/` (base directory for the other storage defaults) |
+| `MAKERBUCKET_CONFIG_DIR` | `$MAKERBUCKET_DATA_DIR` (contains `settings.toml` and `library.sqlite3`) |
+| `MAKERBUCKET_LIBRARY_DIR` | `$MAKERBUCKET_DATA_DIR/files` (contains originals; an explicit directory must already exist) |
 | `MAKERBUCKET_WEB_DIR` | `frontend/dist/` |
 
-To back up your library, stop Makerbucket and copy the entire data directory. To restore, start Makerbucket with `MAKERBUCKET_DATA_DIR` pointing at the restored copy.
+You can create an optional `settings.toml` in the config directory. Changes take effect on restart; `MAKERBUCKET_LISTEN` and `MAKERBUCKET_WEB_DIR` override the corresponding file settings. Relative paths are resolved from the working directory. Set storage locations through the environment or Docker mounts.
+
+```toml
+listen = "127.0.0.1:28473"
+web_dir = "frontend/dist"
+```
+
+## Run with Docker Compose
+
+The included [`compose.yaml`](compose.yaml) uses two host bind mounts, like Radarr and Sonarr: `/config` for settings and SQLite, and `/data/media/3d-print/makerbucket` for the original files and attachments. You can put `/config` on the system disk and the library on a USB drive. If you manage your own Compose file, you can also bind a shared data root (such as `/mnt/hd1/data`) to `/data`; the image uses the same library subdirectory.
+
+Create both host directories while the drive is mounted and give the configured UID and GID write access to each. Create a `.env` next to `compose.yaml`, for example:
+
+```dotenv
+MAKERBUCKET_CONFIG_PATH=/docker/appdata/makerbucket
+MAKERBUCKET_LIBRARY_PATH=/mnt/hd1/data/media/3d-print/makerbucket
+PUID=1000
+PGID=1000
+```
+
+Run `docker compose up -d --build` and open <http://127.0.0.1:28473>. To publish the port on your LAN, set `MAKERBUCKET_HOST_IP` to the server's LAN IP; use `MAKERBUCKET_HOST_PORT` to change the published port. The image listens on `0.0.0.0:28473` inside the container.
+
+### USB drives and boot
+
+Compose will not create missing bind source directories. Before starting manually, check that the drive is mounted (for example, `mountpoint /mnt/hd1`); an existing directory alone doesn't prove the drive is attached. For automatic startup, configure the drive as a systemd mount (for example via `/etc/fstab`) and use a host service to order startup after it. The Compose file leaves container auto-restart off so Docker can't bypass the mount check at boot. Example service, with the project path and mount point adjusted to your host:
+
+```ini
+[Unit]
+Requires=docker.service
+After=docker.service
+RequiresMountsFor=/mnt/hd1
+AssertPathIsMountPoint=/mnt/hd1
+
+[Service]
+WorkingDirectory=/opt/makerbucket
+ExecStart=/usr/bin/docker compose up --exit-code-from makerbucket
+ExecStop=/usr/bin/docker compose down
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Build the image with `docker compose build` before enabling the service.
+
+### Move or back up an existing library
+
+To move from the default native layout, stop Makerbucket. Copy `data/library.sqlite3`, any accompanying `library.sqlite3-wal` or `library.sqlite3-shm` files, and `data/settings.toml` if present into the host config directory. Copy the **contents** of `data/files/` directly into the host library directory, preserving the model subdirectories. If the container runs as a different UID or GID, update permissions on the copied database and originals too: the app needs to write to SQLite and enter each model directory. Then start the app and check that an existing model downloads.
+
+For a complete backup, stop Makerbucket and copy both directories together (or copy the entire `data/` directory for an unchanged native install). Restore both from the same backup and point Makerbucket at the restored directories.
 
 ## Scope
 
