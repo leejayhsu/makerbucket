@@ -1,5 +1,25 @@
 import { Combobox } from "@base-ui/react/combobox";
-import { Badge, Button, Input, Textarea } from "@fluxui-dev/react";
+import {
+  Badge,
+  Brand,
+  Button,
+  Header,
+  Input,
+  Navbar,
+  Separator,
+  Sidebar,
+  Spacer,
+  Textarea,
+} from "@fluxui-dev/react";
+import {
+  Bars2Icon,
+  FolderIcon,
+  HomeIcon,
+  MagnifyingGlassIcon,
+  StarIcon,
+  TagIcon,
+  XMarkIcon,
+} from "@fluxui-dev/react/icons";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { CardThumbnail } from "./CardThumbnail";
 import { previewByteLimit } from "./previewLimits";
@@ -7,6 +27,7 @@ import { ThumbnailQueue } from "./thumbnailQueue";
 
 const Viewer = lazy(() => import("./Viewer"));
 const maxModelFiles = 32;
+const modelSearchId = "model-search";
 
 type ModelFile = { id: number; name: string; size: number };
 type Category = { id: number; name: string };
@@ -199,11 +220,7 @@ function Upload() {
   );
 }
 
-function LibraryPage() {
-  const [thumbnails] = useState(() => new ThumbnailQueue());
-  useEffect(() => thumbnails.connect(), [thumbnails]);
-
-  const params = new URLSearchParams(window.location.search);
+function readLibraryFilters(params: URLSearchParams) {
   const search = params.get("q") ?? "";
   const tag = params.get("tag") ?? "";
   const categoryParam = params.get("category") ?? "";
@@ -214,8 +231,25 @@ function LibraryPage() {
   const sortParam = params.get("sort") ?? "";
   const sort = Object.hasOwn(sortOptions, sortParam) ? sortParam : "newest";
   const favorites = params.get("favorites") === "true";
-  const filters = { search, tag, category, sort, favorites };
-  const page = currentPage(params);
+  return { search, tag, category, sort, favorites };
+}
+
+function LibraryPage({
+  filters,
+  page,
+}: {
+  filters: ReturnType<typeof readLibraryFilters>;
+  page: number;
+}) {
+  const [thumbnails] = useState(() => new ThumbnailQueue());
+  useEffect(() => thumbnails.connect(), [thumbnails]);
+
+  const { search, tag, category, sort, favorites } = filters;
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (window.location.hash === `#${modelSearchId}`) searchInput.current?.focus();
+  }, []);
+
   const { data: activeCategory, error: categoryError } = useResource<Category>(
     category && category !== "0" ? `/api/categories/${category}` : null,
   );
@@ -234,21 +268,15 @@ function LibraryPage() {
   return (
     <>
       <div className="page-heading">
-        <p className="eyebrow">Shared workspace</p>
         <h1>{favorites ? "Favorites" : "Model library"}</h1>
-        <p>
-          {favorites
-            ? "Browse your household’s favorite models."
-            : "Find, preview, and download your family’s 3D print files."}
-        </p>
-        <a className="text-link" href={libraryUrl({ ...filters, favorites: !favorites })}>
-          {favorites ? "Show all models" : "Favorites"}
-        </a>
+        {favorites && <p>Browse your household’s favorite models.</p>}
       </div>
       <div className="columns">
         <section aria-label="Models">
           <form className="search" action="/">
             <Input
+              ref={searchInput}
+              id={modelSearchId}
               aria-label="Search models"
               name="q"
               type="search"
@@ -1630,30 +1658,87 @@ function ModelPage({ id }: { id: string }) {
 export function App() {
   const path = window.location.pathname;
   const model = /^\/models\/([a-zA-Z0-9-]+)$/.exec(path);
+  const catalog = path === "/tags" ? "tag" : path === "/categories" ? "category" : null;
+  const params = new URLSearchParams(window.location.search);
+  const filters = readLibraryFilters(params);
+  const isLibrary = !model && !catalog;
+  const libraryFilters = isLibrary ? filters : undefined;
+  const navItems = [
+    {
+      label: "Library",
+      icon: HomeIcon,
+      href: libraryUrl({ ...libraryFilters, favorites: false }),
+      current: isLibrary && !filters.favorites,
+    },
+    {
+      label: "Favorites",
+      icon: StarIcon,
+      href: libraryUrl({ ...libraryFilters, favorites: true }),
+      current: isLibrary && filters.favorites,
+    },
+    { label: "Tags", icon: TagIcon, href: "/tags", current: catalog === "tag" },
+    { label: "Categories", icon: FolderIcon, href: "/categories", current: catalog === "category" },
+  ];
+  const logo = <span aria-hidden="true">M</span>;
+  const logoClassName = "bg-[#14665a] text-sm font-bold text-white";
+
   return (
     <>
-      <header className="site-header">
-        <div className="shell">
-          <a href="/" className="brand">
-            <span aria-hidden="true">M</span> Makerbucket
-          </a>
-          <a className="text-link" href="/tags">
-            Tags
-          </a>
-          <a className="text-link" href="/categories">
-            Categories
-          </a>
-        </div>
-      </header>
+      <Header
+        container
+        className="border-b border-zinc-200 bg-zinc-50 antialiased [&>div]:max-w-296 [&>div]:px-4"
+      >
+        <Sidebar.Toggle
+          className="me-2 lg:hidden"
+          icon={Bars2Icon}
+          inset="left"
+          aria-label="Open navigation"
+          aria-controls="mobile-navigation"
+        />
+        <Brand href="/" name="Makerbucket" logo={logo} logoClassName={logoClassName} />
+        <Navbar className="-mb-px max-lg:hidden" aria-label="Main navigation">
+          {navItems.map(({ label, ...item }) => (
+            <Navbar.Item key={label} {...item}>
+              {label}
+            </Navbar.Item>
+          ))}
+          <Separator vertical variant="subtle" className="ms-2 self-stretch" />
+        </Navbar>
+        <Spacer />
+        <Navbar aria-label="Library tools">
+          <Navbar.Item
+            href={`${isLibrary ? "" : "/"}#${modelSearchId}`}
+            icon={MagnifyingGlassIcon}
+            aria-label="Search models"
+          />
+        </Navbar>
+      </Header>
+      <Sidebar
+        id="mobile-navigation"
+        sticky
+        collapsible="mobile"
+        breakpoint="64rem"
+        className="border-e border-zinc-200 bg-zinc-50 antialiased lg:hidden"
+      >
+        <Sidebar.Header>
+          <Sidebar.Brand href="/" name="Makerbucket" logo={logo} logoClassName={logoClassName} />
+          <Sidebar.Toggle icon={XMarkIcon} aria-label="Close navigation" />
+        </Sidebar.Header>
+        <Sidebar.Nav aria-label="Main navigation">
+          {navItems.map(({ label, ...item }) => (
+            <Sidebar.Item key={label} {...item}>
+              {label}
+            </Sidebar.Item>
+          ))}
+        </Sidebar.Nav>
+      </Sidebar>
       <main className="shell">
         {model ? (
           <ModelPage id={model[1]} />
-        ) : path === "/tags" ? (
-          <CatalogPage kind="tag" />
-        ) : path === "/categories" ? (
-          <CatalogPage kind="category" />
+        ) : catalog ? (
+          <CatalogPage kind={catalog} />
         ) : (
-          <LibraryPage />
+          <LibraryPage filters={filters} page={currentPage(params)} />
         )}
       </main>
     </>

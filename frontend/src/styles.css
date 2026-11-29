@@ -18,32 +18,6 @@
   main.shell {
     padding-block: 2rem 4rem;
   }
-  .site-header {
-    background: white;
-    border-bottom: 1px solid #dce5e8;
-    padding-block: 1rem;
-  }
-  .site-header .shell {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 1.5rem;
-  }
-  .brand {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.65rem;
-    font-weight: 750;
-  }
-  .brand span {
-    display: grid;
-    place-items: center;
-    width: 1.9rem;
-    height: 1.9rem;
-    border-radius: 0.55rem;
-    background: #14665a;
-    color: white;
-  }
   .page-heading {
     margin-block-end: 1.5rem;
     overflow-wrap: anywhere;
