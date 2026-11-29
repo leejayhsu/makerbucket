@@ -28,6 +28,7 @@ struct Health {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = config::Config::load().await?;
     let listener = TcpListener::bind(config.listen).await?;
+    let _storage_lock = library::lock_storage(&config.database)?;
     let db = SqlitePoolOptions::new()
         .max_connections(4)
         .connect_with(

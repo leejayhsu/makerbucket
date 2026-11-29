@@ -16,8 +16,8 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 use std::{
-    io::ErrorKind,
-    path::{Path as FsPath, PathBuf},
+    io::{self, ErrorKind},
+    path::{Component, Path as FsPath, PathBuf},
     sync::Arc,
 };
 use tempfile::TempDir;
@@ -45,6 +45,28 @@ pub struct AppState {
     pub archive_slots: Arc<Semaphore>,
     pub storage_cleanup: Arc<RwLock<()>>,
     pub ai: Option<organization::Ai>,
+}
+
+pub fn lock_storage(database: &FsPath) -> io::Result<std::fs::File> {
+    // Recovery must only see records from previous runs of this database.
+    let path = database.with_extension("lock");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    lock.try_lock().map_err(|error| {
+        let error = io::Error::from(error);
+        io::Error::new(
+            error.kind(),
+            format!(
+                "Could not lock library database at {}: {error}",
+                path.display()
+            ),
+        )
+    })?;
+    Ok(lock)
 }
 
 enum FileFormat {
@@ -722,7 +744,7 @@ pub async fn delete_model(
     // Record the directory in the same transaction that removes its catalog
     // entry. A crash can leave cleanup pending, but can't leave a visible model
     // pointing at files this deletion removed.
-    queue_storage_deletion(&mut transaction, &id, true).await?;
+    queue_storage_deletion(&mut *transaction, &id, true).await?;
     transaction.commit().await?;
     finish_storage_deletion(state, id, true).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -758,7 +780,7 @@ pub async fn delete_file(
     .bind(file_id)
     .fetch_one(&mut *transaction)
     .await?;
-    queue_storage_deletion(&mut transaction, &path, false).await?;
+    queue_storage_deletion(&mut *transaction, &path, false).await?;
     transaction.commit().await?;
     finish_storage_deletion(state, path, false).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -768,15 +790,26 @@ fn is_geometry(name: &str) -> bool {
     FileFormat::from_name(name).is_some_and(|format| format.is_geometry())
 }
 
-async fn queue_storage_deletion(
-    transaction: &mut SqliteConnection,
+async fn queue_storage_deletion<'e>(
+    executor: impl sqlx::Executor<'e, Database = Sqlite>,
     path: &str,
     is_directory: bool,
 ) -> Result<()> {
     sqlx::query("INSERT INTO pending_storage_deletions (path, is_directory) VALUES (?, ?)")
         .bind(path)
         .bind(is_directory)
-        .execute(transaction)
+        .execute(executor)
+        .await?;
+    Ok(())
+}
+
+async fn clear_storage_deletion<'e>(
+    executor: impl sqlx::Executor<'e, Database = Sqlite>,
+    path: &str,
+) -> std::result::Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM pending_storage_deletions WHERE path = ?")
+        .bind(path)
+        .execute(executor)
         .await?;
     Ok(())
 }
@@ -793,6 +826,14 @@ async fn finish_storage_deletion(
 }
 
 pub async fn resume_storage_deletions(state: &AppState) -> std::result::Result<(), sqlx::Error> {
+    // Wait out any final SQLite write from a previous instance before reading
+    // recovery records. An upload's inserts and removal of its record commit together.
+    state
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await?
+        .commit()
+        .await?;
     let mut after = String::new();
     loop {
         let entries: Vec<(String, bool)> = sqlx::query_as(
@@ -815,12 +856,7 @@ pub async fn resume_storage_deletions(state: &AppState) -> std::result::Result<(
 
 async fn clean_deleted_storage(state: &AppState, relative: &str, is_directory: bool) {
     let guard = state.storage_cleanup.write().await;
-    let path = state.files.join(relative);
-    let result = if is_directory {
-        fs::remove_dir_all(&path).await
-    } else {
-        remove_original(&path, FsPath::new(relative)).await
-    };
+    let result = remove_deleted_storage(&state.files, FsPath::new(relative), is_directory).await;
     drop(guard);
     if let Err(error) = result
         && error.kind() != ErrorKind::NotFound
@@ -828,13 +864,34 @@ async fn clean_deleted_storage(state: &AppState, relative: &str, is_directory: b
         eprintln!("Could not remove deleted storage {relative}: {error}");
         return;
     }
-    if let Err(error) = sqlx::query("DELETE FROM pending_storage_deletions WHERE path = ?")
-        .bind(relative)
-        .execute(&state.db)
-        .await
-    {
+    if let Err(error) = clear_storage_deletion(&state.db, relative).await {
         eprintln!("Could not clear pending storage deletion for {relative}: {error}");
     }
+}
+
+async fn remove_deleted_storage(
+    root: &FsPath,
+    relative: &FsPath,
+    is_directory: bool,
+) -> io::Result<()> {
+    let mut path = root.to_owned();
+    let mut components = relative.components().peekable();
+    while let Some(Component::Normal(component)) = components.next() {
+        path.push(component);
+        if components.peek().is_none() {
+            return if is_directory {
+                fs::remove_dir_all(path).await
+            } else {
+                remove_original(&path, relative).await
+            };
+        }
+        // A model or batch directory replaced with a symlink must not direct
+        // cleanup outside the library.
+        if !fs::symlink_metadata(&path).await?.is_dir() {
+            return Err(io::Error::other("Storage parent is not a directory"));
+        }
+    }
+    Err(io::Error::other("Invalid relative storage path"))
 }
 
 async fn remove_original(path: &FsPath, relative: &FsPath) -> std::io::Result<()> {
@@ -987,11 +1044,8 @@ pub async fn upload(
 ) -> Result<impl IntoResponse> {
     require_same_origin(&headers)?;
     let _permit = upload_slot(&state)?;
-    let directory = tempfile::Builder::new()
-        .prefix("model-")
-        .rand_bytes(16)
-        .tempdir_in(&state.files)?;
-    let id = directory_name(&directory).to_owned();
+    let directory = UploadDirectory::create(state.clone(), None).await?;
+    let id = directory.name().to_owned();
     let (mut title, received) = receive_upload(form, directory.path(), true).await?;
     let first = received
         .iter()
@@ -1021,7 +1075,7 @@ pub async fn upload(
         .await?;
     insert_files(&mut transaction, &id, 0, None, received).await?;
     let files = model_files(&id, &mut transaction).await?;
-    commit_upload(directory, transaction).await?;
+    directory.commit(transaction).await?;
     Ok((
         StatusCode::CREATED,
         Json(ModelDetail {
@@ -1054,14 +1108,7 @@ pub async fn append_files(
         .ok_or(MODEL_NOT_FOUND)?;
     // Keep each batch in its own directory so publishing only changes SQLite and
     // duplicate filenames never overwrite existing originals.
-    let directory = tempfile::Builder::new()
-        .prefix("append-")
-        .rand_bytes(16)
-        .tempdir_in(state.files.join(&id))
-        .map_err(|error| match error.kind() {
-            ErrorKind::NotFound => MODEL_NOT_FOUND,
-            _ => error.into(),
-        })?;
+    let directory = UploadDirectory::create(state.clone(), Some(&id)).await?;
     let (_, received) = receive_upload(form, directory.path(), false).await?;
     if received.is_empty() {
         return Err(ApiError::bad_request("Choose at least one file to add."));
@@ -1085,12 +1132,12 @@ pub async fn append_files(
         &mut transaction,
         &id,
         position,
-        Some(directory_name(&directory)),
+        Some(directory.name()),
         received,
     )
     .await?;
     let files = model_files(&id, &mut transaction).await?;
-    commit_upload(directory, transaction).await?;
+    directory.commit(transaction).await?;
     Ok((StatusCode::CREATED, Json(ModelFiles { files })))
 }
 
@@ -1101,10 +1148,6 @@ fn upload_slot(state: &AppState) -> Result<tokio::sync::SemaphorePermit<'_>> {
             "Uploads are busy. Please try again.",
         )
     })
-}
-
-fn directory_name(directory: &TempDir) -> &str {
-    directory.path().file_name().unwrap().to_str().unwrap()
 }
 
 struct UploadedFile {
@@ -1175,20 +1218,220 @@ async fn insert_files(
     Ok(())
 }
 
-async fn commit_upload(
-    directory: TempDir,
-    transaction: Transaction<'static, Sqlite>,
-) -> Result<()> {
-    // Finish publishing even if the HTTP request goes away during SQLite's commit.
-    tokio::spawn(async move {
-        // If shutdown interrupts the commit, leave the originals intact; SQLite may
-        // already have published their records.
-        let _path = directory.keep();
-        transaction.commit().await
-    })
-    .await
-    .map_err(ApiError::internal)?
-    .map_err(ApiError::from)
+struct UploadDirectory {
+    directory: Option<TempDir>,
+    relative: String,
+    state: Arc<AppState>,
+}
+
+impl UploadDirectory {
+    async fn create(state: Arc<AppState>, model: Option<&str>) -> Result<Self> {
+        let random: String = sqlx::query_scalar("SELECT lower(hex(randomblob(16)))")
+            .fetch_one(&state.db)
+            .await?;
+        let (parent, name, relative) = match model {
+            Some(id) => {
+                let parent = state.files.join(id);
+                match fs::symlink_metadata(&parent).await {
+                    Ok(metadata) if metadata.is_dir() => {}
+                    Ok(_) => {
+                        return Err(ApiError::internal("Model storage path is not a directory."));
+                    }
+                    Err(error) if error.kind() == ErrorKind::NotFound => {
+                        return Err(MODEL_NOT_FOUND);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+                let name = format!("append-{random}");
+                (parent, name.clone(), format!("{id}/{name}"))
+            }
+            None => {
+                let name = format!("model-{random}");
+                (state.files.clone(), name.clone(), name)
+            }
+        };
+        let path = parent.join(&name);
+        match fs::symlink_metadata(&path).await {
+            Ok(_) => return Err(ApiError::internal("Upload storage path already exists.")),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        // Record ownership before touching disk. Startup can then recover this
+        // directory even if the process dies during the multipart request.
+        queue_storage_deletion(&state.db, &relative, true).await?;
+        let directory = match tempfile::Builder::new()
+            .prefix(&name)
+            .rand_bytes(0)
+            .tempdir_in(&parent)
+        {
+            Ok(directory) => directory,
+            Err(error) => {
+                if let Err(error) = clear_storage_deletion(&state.db, &relative).await {
+                    eprintln!("Could not clear unused upload path {relative}: {error}");
+                }
+                return Err(match error.kind() {
+                    ErrorKind::NotFound if model.is_some() => MODEL_NOT_FOUND,
+                    _ => error.into(),
+                });
+            }
+        };
+        Ok(Self {
+            directory: Some(directory),
+            relative,
+            state,
+        })
+    }
+
+    fn path(&self) -> &FsPath {
+        self.directory.as_ref().unwrap().path()
+    }
+
+    fn name(&self) -> &str {
+        self.path().file_name().unwrap().to_str().unwrap()
+    }
+
+    async fn commit(mut self, mut transaction: Transaction<'static, Sqlite>) -> Result<()> {
+        clear_storage_deletion(&mut *transaction, &self.relative).await?;
+        let directory = self.directory.take().unwrap();
+        // Keep the originals before attempting the commit. The catalog entries
+        // and cleanup record change together even if the request is cancelled.
+        tokio::spawn(async move {
+            let _path = directory.keep();
+            transaction.commit().await
+        })
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::from)
+    }
+}
+
+impl Drop for UploadDirectory {
+    fn drop(&mut self) {
+        if let Some(directory) = self.directory.take() {
+            if let Err(error) = directory.close()
+                && error.kind() != ErrorKind::NotFound
+            {
+                eprintln!("Could not remove staged upload {}: {error}", self.relative);
+                return;
+            }
+            let state = self.state.clone();
+            let relative = std::mem::take(&mut self.relative);
+            tokio::spawn(async move {
+                if let Err(error) = clear_storage_deletion(&state.db, &relative).await {
+                    eprintln!("Could not clear staged upload {relative}: {error}");
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn startup_reclaims_only_unpublished_uploads() {
+        let root = tempfile::tempdir().unwrap();
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&db).await.unwrap();
+        let state = Arc::new(AppState {
+            db,
+            files: root.path().to_owned(),
+            upload_slots: Semaphore::new(2),
+            archive_slots: Arc::new(Semaphore::new(1)),
+            storage_cleanup: Arc::new(RwLock::new(())),
+            ai: None,
+        });
+        let model = UploadDirectory::create(state.clone(), None)
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.1));
+        let id = model.name().to_owned();
+        let original = model.path().join("0");
+        fs::write(&original, b"original").await.unwrap();
+        let mut transaction = state.db.begin().await.unwrap();
+        sqlx::query("INSERT INTO models (id, title) VALUES (?, 'Model')")
+            .bind(&id)
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO files (model_id, position, name, size) VALUES (?, 0, 'part.stl', 8)",
+        )
+        .bind(&id)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        model
+            .commit(transaction)
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.1));
+
+        let unrelated = root.path().join("model-AbCdEfGhIjKlMnOp");
+        fs::create_dir(&unrelated).await.unwrap();
+        fs::write(unrelated.join("0"), b"untracked").await.unwrap();
+
+        let mut staged = Vec::new();
+        for parent in [None, Some(id.as_str())] {
+            let mut upload = UploadDirectory::create(state.clone(), parent)
+                .await
+                .unwrap_or_else(|error| panic!("{}", error.1));
+            fs::write(upload.path().join("0"), b"partial")
+                .await
+                .unwrap();
+            // A process crash skips the destructor, leaving both the directory and its record.
+            staged.push(upload.directory.take().unwrap().keep());
+        }
+        for _ in 0..2 {
+            resume_storage_deletions(&state).await.unwrap();
+            for directory in &staged {
+                assert!(!fs::try_exists(directory).await.unwrap());
+            }
+            assert_eq!(fs::read(&original).await.unwrap(), b"original");
+            assert_eq!(fs::read(unrelated.join("0")).await.unwrap(), b"untracked");
+            let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_storage_deletions")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+            assert_eq!(pending, 0);
+        }
+    }
+
+    #[test]
+    fn storage_lock_excludes_another_instance_until_released() {
+        let config = tempfile::tempdir().unwrap();
+        let database = config.path().join("library.sqlite3");
+        let lock = lock_storage(&database).unwrap();
+        assert_eq!(
+            lock_storage(&database).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        drop(lock);
+        assert!(lock_storage(&database).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn staged_batch_cleanup_cannot_follow_model_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let batch = outside.path().join("append-owned");
+        fs::create_dir(&batch).await.unwrap();
+        fs::write(batch.join("0"), b"outside").await.unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("model-owned")).unwrap();
+
+        let relative = FsPath::new("model-owned/append-owned");
+        assert!(
+            remove_deleted_storage(root.path(), relative, true)
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read(batch.join("0")).await.unwrap(), b"outside");
+    }
 }
 
 async fn write_upload_file(mut field: Field<'_>, path: PathBuf) -> Result<UploadedFile> {
