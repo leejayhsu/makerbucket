@@ -10,7 +10,12 @@ use axum::{
 use library::{AppState, organization};
 use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
-use tokio::{net::TcpListener, signal, sync::Semaphore};
+use std::sync::Arc;
+use tokio::{
+    net::TcpListener,
+    signal,
+    sync::{RwLock, Semaphore},
+};
 use tower_http::services::{ServeDir, ServeFile};
 
 #[derive(Serialize)]
@@ -38,6 +43,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         db,
         files: config.library,
         upload_slots: Semaphore::new(2),
+        archive_slots: Arc::new(Semaphore::new(1)),
+        storage_cleanup: Arc::new(RwLock::new(())),
         ai: config.ai,
     };
     library::resume_storage_deletions(&state).await?;
@@ -59,6 +66,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(library::append_files.layer(upload_limit)),
         )
         .route("/models/{id}/files/{file_id}", delete(library::delete_file))
+        .route(
+            "/models/{id}/download.zip",
+            get(library::archive::download).head(library::archive::head),
+        )
         .route("/organization", get(organization::status))
         .route(
             "/models/{id}/organization",
@@ -82,7 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .patch(library::rename_category)
                 .delete(library::delete_category),
         )
-        .with_state(std::sync::Arc::new(state));
+        .with_state(Arc::new(state));
 
     let index = get_service(ServeFile::new(config.web.join("index.html")));
     let app = Router::new()

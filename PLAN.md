@@ -27,6 +27,7 @@ Goal: run a lightweight 3D-print model library on the existing homeserver. A fam
 
 - [x] Add SQLite models and files, a paginated list, and search by title and filename. Start with SQLite queries and profile before adding full-text indexing.
 - [x] Upload one or more binary or ASCII STLs as one model and download the original bytes and filenames.
+- [x] Download a model's parts and attachments as one ZIP with portable, unique names. Build and serve one uncompressed ZIP at a time from a temporary file on the library filesystem, using fixed-size copy buffers and ZIP64 when needed. This uses temporary disk space roughly equal to the originals. Physical deletion waits for the copy to finish, then can proceed while the browser is still downloading.
 - [x] Verify mixed STL, 3MF, STEP, and STP uploads, original downloads, and rejection of mislabeled files.
 - [x] Cap bytes per file and per request, file counts, and concurrent uploads. Stage uploads and drop staged files on request failure; publish each model and its files in one SQLite transaction.
 - [x] Build the upload, browse, and model detail pages with Flux components.

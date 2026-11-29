@@ -4,6 +4,8 @@ Makerbucket is a self-hosted 3D-print model library for a household, based on [T
 
 **Status:** Working prototype. Upload STL, 3MF, STEP, and STP files together in one model, with optional PNG, JPEG, WebP, GIF, TXT, and Markdown attachments. Use **Add files** on a model page to append more parts or attachments. Edit model names and notes, assign one category and multiple tags, preview parts and attachments, and download originals. Search by name, notes, filename, tag, or category; filter by tag or category; and sort by name or date added. Use **Tags** and **Categories** to manage and browse the shared labels. See the [project checklist](PLAN.md) for what’s next.
 
+On a model page, use **Download all as ZIP** to save all parts and attachments together with their original bytes. The archive uses a flat file list and adds numbers before the extension when names would collide. Individual downloads are still available.
+
 Use **Delete** next to a part or attachment to remove it from a model. Each model must keep at least one 3D file. To remove an entire model, choose **Delete model** under **Model details**. This permanently deletes its parts and attachments and leaves shared tags and categories available for other models.
 
 ## Run the prototype

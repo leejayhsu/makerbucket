@@ -1276,6 +1276,9 @@ function ModelPage({ id }: { id: string }) {
           </div>
           <section className="panel parts-panel" aria-label="Files and attachments">
             <h2>Files and attachments</h2>
+            <Button href={`/api/models/${id}/download.zip`} download="">
+              Download all as ZIP
+            </Button>
             {fileStatus && <p role="status">{fileStatus}</p>}
             <ul>
               {data.files.map((file) => (

@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod organization;
 
 use axum::{
@@ -19,7 +20,11 @@ use std::{
     sync::Arc,
 };
 use tempfile::TempDir;
-use tokio::{fs, io::AsyncWriteExt, sync::Semaphore};
+use tokio::{
+    fs,
+    io::AsyncWriteExt,
+    sync::{RwLock, Semaphore},
+};
 use tokio_util::io::ReaderStream;
 
 const PAGE_SIZE: i64 = 24;
@@ -34,6 +39,8 @@ pub struct AppState {
     pub db: SqlitePool,
     pub files: PathBuf,
     pub upload_slots: Semaphore,
+    pub archive_slots: Arc<Semaphore>,
+    pub storage_cleanup: Arc<RwLock<()>>,
     pub ai: Option<organization::Ai>,
 }
 
@@ -633,7 +640,7 @@ pub async fn delete_model(
     // pointing at files this deletion removed.
     queue_storage_deletion(&mut transaction, &id, true).await?;
     transaction.commit().await?;
-    clean_deleted_storage(&state, &id, true).await;
+    finish_storage_deletion(state, id, true).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -669,7 +676,7 @@ pub async fn delete_file(
     .await?;
     queue_storage_deletion(&mut transaction, &path, false).await?;
     transaction.commit().await?;
-    clean_deleted_storage(&state, &path, false).await;
+    finish_storage_deletion(state, path, false).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -688,6 +695,17 @@ async fn queue_storage_deletion(
         .execute(transaction)
         .await?;
     Ok(())
+}
+
+async fn finish_storage_deletion(
+    state: Arc<AppState>,
+    path: String,
+    is_directory: bool,
+) -> Result<()> {
+    // A download can defer cleanup past the lifetime of the DELETE request.
+    tokio::spawn(async move { clean_deleted_storage(&state, &path, is_directory).await })
+        .await
+        .map_err(ApiError::internal)
 }
 
 pub async fn resume_storage_deletions(state: &AppState) -> std::result::Result<(), sqlx::Error> {
@@ -712,12 +730,14 @@ pub async fn resume_storage_deletions(state: &AppState) -> std::result::Result<(
 }
 
 async fn clean_deleted_storage(state: &AppState, relative: &str, is_directory: bool) {
+    let guard = state.storage_cleanup.write().await;
     let path = state.files.join(relative);
     let result = if is_directory {
         fs::remove_dir_all(&path).await
     } else {
         remove_original(&path, FsPath::new(relative)).await
     };
+    drop(guard);
     if let Err(error) = result
         && error.kind() != ErrorKind::NotFound
     {
@@ -1122,37 +1142,61 @@ async fn write_upload_file(mut field: Field<'_>, path: PathBuf) -> Result<Upload
     Ok(UploadedFile { name, size, format })
 }
 
+#[derive(sqlx::FromRow)]
+struct StoredFile {
+    model_id: String,
+    name: String,
+    size: i64,
+    storage_path: String,
+}
+
+impl StoredFile {
+    fn path(&self, root: &FsPath) -> PathBuf {
+        root.join(&self.model_id).join(&self.storage_path)
+    }
+}
+
 pub async fn download(State(state): SharedState, Path(id): Path<i64>) -> Result<Response> {
-    let (model_id, name, size, storage_path): (String, String, i64, String) = sqlx::query_as(
-        &format!("SELECT model_id, name, size, {FILE_STORAGE_PATH} FROM files WHERE id = ?"),
-    )
+    let original: StoredFile = sqlx::query_as(&format!(
+        "SELECT model_id, name, size, {FILE_STORAGE_PATH} AS storage_path FROM files WHERE id = ?"
+    ))
     .bind(id)
     .fetch_optional(&state.db)
     .await?
     .ok_or(FILE_NOT_FOUND)?;
-    let file = fs::File::open(state.files.join(model_id).join(storage_path))
+    let file = fs::File::open(original.path(&state.files))
         .await
         .map_err(|error| match error.kind() {
             ErrorKind::NotFound => FILE_NOT_FOUND,
             _ => error.into(),
         })?;
+    Ok(download_response(
+        &original.name,
+        FileFormat::from_name(&original.name)
+            .map_or("application/octet-stream", |format| format.content_type()),
+        Some(u64::try_from(original.size).map_err(ApiError::internal)?),
+        Body::from_stream(ReaderStream::new(file)),
+    ))
+}
+
+fn download_response(name: &str, content_type: &str, size: Option<u64>, body: Body) -> Response {
     let disposition = format!(
         "attachment; filename*=UTF-8''{}",
-        utf8_percent_encode(&name, NON_ALPHANUMERIC)
+        utf8_percent_encode(name, NON_ALPHANUMERIC)
     );
-    Ok((
+    let mut response = (
         [
-            (
-                header::CONTENT_TYPE,
-                FileFormat::from_name(&name)
-                    .map_or("application/octet-stream", |format| format.content_type())
-                    .to_owned(),
-            ),
+            (header::CONTENT_TYPE, content_type.to_owned()),
             (header::CONTENT_DISPOSITION, disposition),
-            (header::CONTENT_LENGTH, size.to_string()),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
         ],
-        Body::from_stream(ReaderStream::new(file)),
+        body,
     )
-        .into_response())
+        .into_response();
+    if let Some(size) = size {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, size.into());
+    }
+    response
 }
