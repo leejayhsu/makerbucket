@@ -32,7 +32,7 @@ import {
   XMarkIcon,
 } from "@fluxui-dev/react/icons";
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
-import { CardThumbnail } from "./CardThumbnail";
+import { CardThumbnail, type CardPreviewPreference } from "./CardThumbnail";
 import { previewByteLimit } from "./previewLimits";
 import { StoragePage } from "./StoragePage";
 import { ThumbnailQueue } from "./thumbnailQueue";
@@ -83,6 +83,21 @@ const sortOptions = {
   "name-asc": "Name (A–Z)",
   "name-desc": "Name (Z–A)",
 };
+
+const cardPreviewStorageKey = "makerbucket.cardPreview";
+const cardPreviewOptions = {
+  photos: "Photos first",
+  renders: "3D renders first",
+} satisfies Record<CardPreviewPreference, string>;
+
+function readCardPreviewPreference(): CardPreviewPreference {
+  try {
+    if (window.localStorage.getItem(cardPreviewStorageKey) === "renders") return "renders";
+  } catch {
+    // Storage may be blocked by the browser.
+  }
+  return "photos";
+}
 
 function currentPage(params: URLSearchParams) {
   const page = Number(params.get("page") ?? "0");
@@ -361,6 +376,7 @@ type FavoriteResult = { confirmed: number; total: number };
 
 function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number }) {
   const [thumbnails] = useState(() => new ThumbnailQueue());
+  const [cardPreview, setCardPreview] = useState(readCardPreviewPreference);
   useEffect(() => thumbnails.connect(), [thumbnails]);
   const { data: organization } = useResource<{ enabled: boolean }>("/api/organization");
   const [selection, setSelection] = useState<Set<string> | "batch" | null>(null);
@@ -458,6 +474,33 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
                   }}
                 >
                   {Object.entries(sortOptions).map(([value, label]) => (
+                    <Dropdown.Radio value={value} key={value}>
+                      {label}
+                    </Dropdown.Radio>
+                  ))}
+                </Dropdown.RadioGroup>
+              </Dropdown.Menu>
+            </Dropdown>
+            <Dropdown>
+              <Dropdown.Trigger>
+                <Button type="button" iconTrailing={ChevronDownIcon}>
+                  Model cards: {cardPreviewOptions[cardPreview]}
+                </Button>
+              </Dropdown.Trigger>
+              <Dropdown.Menu>
+                <Dropdown.RadioGroup
+                  value={cardPreview}
+                  onValueChange={(value) => {
+                    if (value !== "photos" && value !== "renders") return;
+                    setCardPreview(value);
+                    try {
+                      window.localStorage.setItem(cardPreviewStorageKey, value);
+                    } catch {
+                      // The choice still applies to this page when storage is blocked.
+                    }
+                  }}
+                >
+                  {Object.entries(cardPreviewOptions).map(([value, label]) => (
                     <Dropdown.Radio value={value} key={value}>
                       {label}
                     </Dropdown.Radio>
@@ -569,6 +612,7 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
                         key={`${model.preview_image_id}:${model.preview_file?.id}`}
                         file={model.preview_file ?? null}
                         imageId={model.preview_image_id ?? null}
+                        preference={cardPreview}
                         queue={thumbnails}
                       />
                       <strong className="model-title">{model.title}</strong>

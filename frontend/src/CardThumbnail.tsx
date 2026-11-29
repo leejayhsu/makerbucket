@@ -4,13 +4,17 @@ import type { ThumbnailQueue } from "./thumbnailQueue";
 
 const visibleThreshold = 0.001;
 
+export type CardPreviewPreference = "photos" | "renders";
+
 export function CardThumbnail({
   file,
   imageId,
+  preference,
   queue,
 }: {
   file: { id: number; name: string; size: number } | null;
   imageId: number | null;
+  preference: CardPreviewPreference;
   queue: ThumbnailQueue;
 }) {
   const container = useRef<HTMLSpanElement>(null);
@@ -21,6 +25,9 @@ export function CardThumbnail({
   const oversized = file !== null && file.size > previewByteLimit;
   const url = file ? `/api/files/${file.id}` : null;
   const name = file?.name;
+  const canRender = url !== null && !!name && !oversized;
+  const preferRender = preference === "renders" || !imageUrl;
+  const showImage = imageUrl && (!preferRender || !canRender || result === null);
 
   useEffect(() => {
     if (typeof IntersectionObserver === "undefined") return;
@@ -35,14 +42,14 @@ export function CardThumbnail({
   }, []);
 
   useEffect(() => {
-    if (visible && !imageUrl && url && name && !oversized) {
+    if (visible && preferRender && canRender) {
       return queue.enqueue(url, name, setResult);
     }
-  }, [visible, imageUrl, url, name, oversized, queue]);
+  }, [visible, preferRender, canRender, url, name, queue]);
 
   return (
     <span className="card-thumbnail" ref={container} aria-hidden="true">
-      {imageUrl ? (
+      {showImage ? (
         visible && (
           <img src={imageUrl} alt="" decoding="async" onError={() => setImageFailed(true)} />
         )
@@ -50,7 +57,7 @@ export function CardThumbnail({
         <img src={result} alt="" />
       ) : oversized ? (
         "Too large"
-      ) : !file || (visible && result === null) ? (
+      ) : !canRender || (visible && result === null) ? (
         "Unavailable"
       ) : (
         "3D"
