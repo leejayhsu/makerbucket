@@ -2,6 +2,10 @@
 
 Read `README.md` for product scope and `PLAN.md` for implementation order. The upstream reference checkout is `~/code/Thingport`; use it to verify behavior. Thingport is AGPL-3.0-only. Preserve applicable notices and account for the license before reusing upstream code.
 
+## Commits
+
+- Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for all commit messages: `type(scope): description`. Omit the scope when it does not add useful context.
+
 ## Product boundaries
 
 - Build one shared household library for STL, 3MF, and STEP/STP files. Do not add sign-in, accounts, ownership, roles, or other per-user data.
