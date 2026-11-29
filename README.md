@@ -46,7 +46,7 @@ web_dir = "frontend/dist"
 
 ### Optional AI organization
 
-To enable **Suggest organization** on model pages, add an `[ai]` section to `settings.toml` and restart Makerbucket:
+To enable AI organization, add an `[ai]` section to `settings.toml` and restart Makerbucket:
 
 ```toml
 [ai]
@@ -57,9 +57,11 @@ model = "your-model-id"
 
 Use the full OpenAI-compatible chat completions URL. The provider must return a JSON object as the chat reply. The endpoint, model ID, and optional bearer key stay on the server. In Docker, use an address reachable from the container; `127.0.0.1` refers to the container itself.
 
-Only clicking **Suggest organization** sends data: the saved model name, 3D filenames, notes if present, current category and tags, and up to 100 category choices and 200 shared tag choices in alphabetical order. Makerbucket sends no originals, previews, or attachment names or contents. Choose a local or LAN provider to keep this metadata on your network. Makerbucket allows two requests at a time, with a 30-second timeout and a 16 KiB response limit.
+On a model page, choose **Suggest organization**. In the library, choose **Organize with AI**, select up to eight models on the current page, and choose **Request suggestions**. The batch requests one suggestion at a time. You can stop the batch, keep reviewing completed drafts, and retry individual requests. Leaving the page discards unapplied drafts.
 
-Review and edit the proposed category and up to five tags before choosing **Apply** or **Dismiss**. No category match keeps the current category. Applying retains the model's existing tags; new names in the draft become shared tags. If the model changed while the draft was open, reload and request a fresh suggestion. Manual editing stays available without AI.
+Requesting a suggestion sends the saved model name, 3D filenames, notes if present, current category and tags, and up to 100 category choices and 200 shared tag choices in alphabetical order. Makerbucket sends no originals, previews, or attachment names or contents. Choose a local or LAN provider to keep this metadata on your network. Makerbucket allows two requests at a time, with a 30-second timeout and a 16 KiB response limit.
+
+Review and edit the proposed category and up to five tags before choosing **Apply** or **Dismiss** for each model. No category match keeps the current category. Applying retains the model's existing tags; new names in the draft become shared tags. If the model changed while the draft was open, dismiss it and request a fresh suggestion (reload first on a model page). Manual editing stays available without AI.
 
 ## Run with Docker Compose
 

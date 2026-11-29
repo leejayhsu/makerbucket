@@ -63,7 +63,7 @@ Thingport's `backend/src/services/aiCategorizationService.ts` provides the refer
 - [x] Put a **Suggest organization** action on a model page. Use the title, model filenames, current category, existing tags, and optional notes to suggest one existing category or no match, plus a small set of tags. Prefer reusing existing tags.
 - [x] Show an editable draft with Apply and Dismiss. Revalidate the draft on Apply and detect if the model metadata changed while the draft was open. Add suggested tags without removing existing ones. Applying a suggestion changes metadata only.
 - [x] Configure the endpoint, model ID, and any API key on the server. Send only the documented model metadata and category and tag choices; no model file bytes or previews. Keep the action unavailable until configured. Limit concurrent requests, set timeouts, and surface provider failures without changing saved metadata.
-- [ ] Once the single-model flow works, add a bulk action for selected models if needed for initial library cleanup. Keep bounded work and reviewable results.
+- [x] Request organization suggestions for up to eight selected models on the current library page. Reuse the single-model API one request at a time, allow stopping and retrying, and require review and Apply for each draft.
 
 ### 5. Deploy and verify on the homeserver
 

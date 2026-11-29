@@ -39,6 +39,7 @@ import { UploadFilePicker, uploadBody, type QueuedFile } from "./UploadFilePicke
 const Viewer = lazy(() => import("./Viewer"));
 const maxModelFiles = 32;
 const maxTags = 20;
+const maxOrganizationBatch = 8;
 
 type ModelFile = { id: number; name: string; size: number };
 type Category = { id: number; name: string };
@@ -345,6 +346,9 @@ function FilterForm({
 function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number }) {
   const [thumbnails] = useState(() => new ThumbnailQueue());
   useEffect(() => thumbnails.connect(), [thumbnails]);
+  const { data: organization } = useResource<{ enabled: boolean }>("/api/organization");
+  const [selection, setSelection] = useState<Set<string> | "batch" | null>(null);
+  const [version, setVersion] = useState(0);
 
   const { search, tags, category, sort, favorites } = filters;
 
@@ -354,7 +358,7 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
   const query = libraryParams({ ...filters, page });
   query.delete("tag");
   if (tags.length) query.set("tags", tags.join(","));
-  const { data, error } = useResource<ModelPage>(`/api/models?${query}`);
+  const { data, error } = useResource<ModelPage>(`/api/models?${query}`, version);
   const isFiltered = Boolean(search || tags.length || category);
   const filterCount = tags.length + Number(Boolean(category)) + Number(favorites);
   const selectedCategory = category
@@ -418,6 +422,11 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
                 </Dropdown.RadioGroup>
               </Dropdown.Menu>
             </Dropdown>
+            {organization?.enabled && !!data?.models.length && selection === null && (
+              <Button type="button" onClick={() => setSelection(new Set())}>
+                Organize with AI
+              </Button>
+            )}
           </div>
           {search && (
             <p className="tag-filter">
@@ -452,6 +461,18 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
             </p>
           )}
           {!data && !error && <p role="status">Loading library…</p>}
+          {selection !== null && (
+            <BulkOrganization
+              models={
+                selection === "batch"
+                  ? []
+                  : (data?.models.filter((model) => selection.has(model.id)) ?? [])
+              }
+              onStart={() => setSelection("batch")}
+              onSave={() => setVersion((current) => current + 1)}
+              onClose={() => setSelection(null)}
+            />
+          )}
           {data && (
             <>
               {data.models.length === 0 && (
@@ -477,6 +498,25 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
               <ul className="model-list">
                 {data.models.map((model) => (
                   <li className="panel model-card" key={model.id}>
+                    {selection !== null && selection !== "batch" && (
+                      <label className="filter-checkbox model-selection">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${model.title}`}
+                          checked={selection.has(model.id)}
+                          disabled={
+                            !selection.has(model.id) && selection.size >= maxOrganizationBatch
+                          }
+                          onChange={(event) => {
+                            const next = new Set(selection);
+                            if (event.target.checked) next.add(model.id);
+                            else next.delete(model.id);
+                            setSelection(next);
+                          }}
+                        />
+                        Select
+                      </label>
+                    )}
                     <a className="model-row" href={`/models/${model.id}`}>
                       <CardThumbnail
                         key={`${model.preview_image_id}:${model.preview_file?.id}`}
@@ -1280,6 +1320,233 @@ type OrganizationDraft = {
   tag_slots: number;
 };
 
+function requestOrganization(model: Pick<ModelMetadata, "id" | "revision">, signal?: AbortSignal) {
+  return request<OrganizationDraft>(`/api/models/${model.id}/organization`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ revision: model.revision }),
+    signal,
+  });
+}
+
+type OrganizationTarget = Pick<ModelSummary, "id" | "title">;
+type OrganizationEntry = OrganizationTarget &
+  (
+    | { state: "waiting" | "requesting" | "stopped" | "unchanged" | "applied" | "dismissed" }
+    | { state: "ready"; draft: OrganizationDraft }
+    | { state: "failed"; message: string }
+  );
+
+function BulkOrganization({
+  models,
+  onStart,
+  onSave,
+  onClose,
+}: {
+  models: OrganizationTarget[];
+  onStart: () => void;
+  onSave: () => void;
+  onClose: () => void;
+}) {
+  const [entries, setEntries] = useState<OrganizationEntry[]>([]);
+  const [reviewing, setReviewing] = useState<string>();
+  const [running, setRunning] = useState(false);
+  const runController = useRef<AbortController | null>(null);
+  const batchHeading = useRef<HTMLHeadingElement>(null);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => () => runController.current?.abort(), []);
+  useEffect(() => batchHeading.current?.focus(), []);
+  useEffect(() => {
+    if (reviewing) reviewHeading.current?.focus();
+  }, [reviewing]);
+
+  function updateEntry(next: OrganizationEntry) {
+    setEntries((current) => current.map((entry) => (entry.id === next.id ? next : entry)));
+  }
+
+  async function run(targets: OrganizationTarget[]) {
+    if (runController.current) return;
+    const controller = new AbortController();
+    runController.current = controller;
+    setRunning(true);
+    for (const { id, title } of targets) {
+      if (controller.signal.aborted) break;
+      let target = { id, title };
+      updateEntry({ ...target, state: "requesting" });
+      try {
+        const model = await request<Model>(`/api/models/${id}`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        target = { id, title: model.title };
+        const draft = await requestOrganization(model, controller.signal);
+        const hasChanges =
+          (draft.category && draft.category.id !== model.category?.id) || draft.tags.length > 0;
+        updateEntry(
+          hasChanges ? { ...target, state: "ready", draft } : { ...target, state: "unchanged" },
+        );
+      } catch (failure) {
+        updateEntry(
+          controller.signal.aborted
+            ? { ...target, state: "stopped" }
+            : {
+                ...target,
+                state: "failed",
+                message:
+                  failure instanceof Error ? failure.message : "Could not suggest organization.",
+              },
+        );
+      }
+    }
+    runController.current = null;
+    setRunning(false);
+  }
+
+  const processed = entries.filter(
+    ({ state }) => state !== "waiting" && state !== "requesting" && state !== "stopped",
+  ).length;
+  const hasDrafts = entries.some(({ state }) => state === "ready");
+  const labels = {
+    waiting: running ? "Waiting" : "Not started",
+    requesting: "Requesting suggestion…",
+    stopped: "Stopped",
+    unchanged: "No changes suggested",
+    applied: "Applied",
+    dismissed: "Dismissed",
+    ready: "Ready to review",
+    failed: "Request failed",
+  };
+
+  return (
+    <section
+      className="panel bulk-organization"
+      data-selecting={entries.length === 0}
+      aria-labelledby="bulk-organization-heading"
+    >
+      <h2 id="bulk-organization-heading" ref={batchHeading} tabIndex={-1}>
+        Organize models with AI
+      </h2>
+      {entries.length === 0 ? (
+        <>
+          <p>
+            Select up to {maxOrganizationBatch} models on this page. Review and apply each
+            suggestion individually.
+          </p>
+          <p role="status">
+            {models.length} of {maxOrganizationBatch} selected
+          </p>
+          <div className="part-actions">
+            <Button
+              type="button"
+              variant="primary"
+              disabled={!models.length}
+              onClick={() => {
+                setEntries(
+                  models.map<OrganizationEntry>(({ id, title }) => ({
+                    id,
+                    title,
+                    state: "waiting",
+                  })),
+                );
+                onStart();
+                batchHeading.current?.focus();
+                void run(models);
+              }}
+            >
+              Request suggestions
+            </Button>
+            <Button type="button" onClick={onClose}>
+              Cancel
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="part-actions">
+            <p role="status">
+              {processed} of {entries.length} models processed
+            </p>
+            {running && (
+              <Button type="button" size="sm" onClick={() => runController.current?.abort()}>
+                Stop requests
+              </Button>
+            )}
+          </div>
+          {hasDrafts && (
+            <p className="field-help">
+              If a model changed, dismiss its draft and request a fresh suggestion here.
+            </p>
+          )}
+          <ul className="organization-results">
+            {entries.map((entry) => (
+              <li key={entry.id}>
+                <h3 ref={reviewing === entry.id ? reviewHeading : undefined} tabIndex={-1}>
+                  {entry.title}
+                </h3>
+                <p role={entry.state === "applied" ? "status" : undefined}>{labels[entry.state]}</p>
+                {entry.state === "failed" && <p className="error">{entry.message}</p>}
+                {entry.state === "ready" &&
+                  (reviewing === entry.id ? (
+                    <OrganizationReview
+                      id={entry.id}
+                      draft={entry.draft}
+                      onSave={() => {
+                        updateEntry({ id: entry.id, title: entry.title, state: "applied" });
+                        reviewHeading.current?.focus();
+                        setReviewing(undefined);
+                        onSave();
+                      }}
+                      onDismiss={() => {
+                        updateEntry({ id: entry.id, title: entry.title, state: "dismissed" });
+                        reviewHeading.current?.focus();
+                        setReviewing(undefined);
+                      }}
+                    />
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={reviewing !== undefined}
+                      onClick={() => setReviewing(entry.id)}
+                      aria-label={`Review suggestion for ${entry.title}`}
+                    >
+                      Review
+                    </Button>
+                  ))}
+                {!running &&
+                  (entry.state === "waiting" ||
+                    entry.state === "stopped" ||
+                    entry.state === "failed" ||
+                    entry.state === "dismissed") && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => void run([entry])}
+                      aria-label={
+                        entry.state === "waiting"
+                          ? `Request suggestion for ${entry.title}`
+                          : `Request again for ${entry.title}`
+                      }
+                    >
+                      {entry.state === "waiting" ? "Request suggestion" : "Request again"}
+                    </Button>
+                  )}
+              </li>
+            ))}
+          </ul>
+          {!running && (
+            <div className="part-actions">
+              <Button type="button" onClick={onClose} disabled={reviewing !== undefined}>
+                {hasDrafts ? "Discard remaining drafts" : "Close batch"}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 function ModelOrganization({
   model,
   busy,
@@ -1295,50 +1562,96 @@ function ModelOrganization({
 }) {
   const { data: status } = useResource<{ enabled: boolean }>("/api/organization");
   const [draft, setDraft] = useState<OrganizationDraft>();
-  const [tags, setTags] = useState("");
-  const [category, setCategory] = useState<Category | null>(null);
-  const [pending, setPending] = useState<"suggest" | "apply">();
+  const [requesting, setRequesting] = useState(false);
   const [error, setError] = useState("");
   const [applied, setApplied] = useState(false);
   if (!status?.enabled) return null;
 
-  const url = `/api/models/${model.id}/organization`;
-  const stale = draft !== undefined && draft.base.revision !== model.revision;
+  async function suggest() {
+    setRequesting(true);
+    setError("");
+    setApplied(false);
+    try {
+      setDraft(await requestOrganization(model));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not suggest organization.");
+    } finally {
+      setRequesting(false);
+    }
+  }
+
+  return (
+    <section className="model-organization" aria-labelledby="model-organization-heading">
+      <h3 id="model-organization-heading">AI organization</h3>
+      {!draft ? (
+        <Button type="button" onClick={suggest} disabled={busy || requesting || dirty}>
+          {requesting ? "Requesting suggestion…" : "Suggest organization"}
+        </Button>
+      ) : (
+        <OrganizationReview
+          id={model.id}
+          draft={draft}
+          busy={busy}
+          dirty={dirty}
+          stale={draft.base.revision !== model.revision}
+          onApplying={onApplying}
+          onSave={(metadata) => {
+            onSave(metadata);
+            setDraft(undefined);
+            setApplied(true);
+          }}
+          onDismiss={() => setDraft(undefined)}
+        />
+      )}
+      {applied && <p role="status">Organization applied.</p>}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function OrganizationReview({
+  id,
+  draft,
+  busy = false,
+  dirty = false,
+  stale = false,
+  onApplying,
+  onSave,
+  onDismiss,
+}: {
+  id: string;
+  draft: OrganizationDraft;
+  busy?: boolean;
+  dirty?: boolean;
+  stale?: boolean;
+  onApplying?: (applying: boolean) => void;
+  onSave: (model: ModelMetadata) => void;
+  onDismiss: () => void;
+}) {
+  const [tags, setTags] = useState(draft.tags.join(", "));
+  const [category, setCategory] = useState(draft.category);
+  const [applying, setApplying] = useState(false);
+  const [error, setError] = useState("");
   const reviewedTags = tags
     .split(",")
     .map((tag) => tag.trim())
     .filter(Boolean);
-  const blocked = busy || pending !== undefined;
-  const tooManyTags = draft !== undefined && reviewedTags.length > draft.tag_slots;
-
-  async function suggest() {
-    setPending("suggest");
-    setError("");
-    setApplied(false);
-    try {
-      const next = await request<OrganizationDraft>(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ revision: model.revision }),
-      });
-      setTags(next.tags.join(", "));
-      setCategory(next.category);
-      setDraft(next);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Could not suggest organization.");
-    } finally {
-      setPending(undefined);
-    }
-  }
+  const blocked = busy || applying || stale;
+  const tooManyTags = reviewedTags.length > draft.tag_slots;
+  const canApply = !blocked && !dirty && !tooManyTags && (!!category || reviewedTags.length > 0);
 
   async function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft || stale || blocked || dirty || tooManyTags) return;
-    setPending("apply");
-    onApplying(true);
+    if (!canApply) return;
+    setApplying(true);
+    onApplying?.(true);
     setError("");
     try {
-      const metadata = await request<ModelMetadata>(url, {
+      const metadata = await request<ModelMetadata>(`/api/models/${id}/organization`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1348,88 +1661,59 @@ function ModelOrganization({
         }),
       });
       onSave(metadata);
-      setDraft(undefined);
-      setApplied(true);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not apply organization.");
     } finally {
-      setPending(undefined);
-      onApplying(false);
+      setApplying(false);
+      onApplying?.(false);
     }
   }
 
   return (
-    <section className="model-organization" aria-labelledby="model-organization-heading">
-      <h3 id="model-organization-heading">AI organization</h3>
-      {!draft ? (
-        <Button type="button" onClick={suggest} disabled={blocked || dirty}>
-          {pending === "suggest" ? "Requesting suggestion…" : "Suggest organization"}
-        </Button>
-      ) : (
-        <form onSubmit={apply}>
-          <p className="field-help">
-            Review the suggestion before applying. Your existing tags will stay on this model.
-          </p>
-          <CategoryEditor
-            category={category}
-            disabled={blocked || stale}
-            suggestion
-            onChange={setCategory}
-          />
-          <label htmlFor="suggested-tags">Tags to add</label>
-          <Input
-            id="suggested-tags"
-            value={tags}
-            onChange={(event) => setTags(event.target.value)}
-            disabled={blocked || stale || draft.tag_slots === 0}
-            maxLength={5 * (48 * 2 + 2)}
-            aria-describedby="suggested-tags-help"
-          />
-          <p className="field-help" id="suggested-tags-help">
-            {draft.tag_slots > 0
-              ? `Use up to ${draft.tag_slots} tags, separated by commas. New names become shared tags.`
-              : "This model already has the maximum of 20 tags."}
-          </p>
-          {tooManyTags && (
-            <p className="error" role="alert">
-              Remove tags before applying.
-            </p>
-          )}
-          {stale && (
-            <p className="error" role="alert">
-              The model changed. Dismiss this draft and request a new suggestion.
-            </p>
-          )}
-          <div className="part-actions">
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={
-                blocked || dirty || stale || tooManyTags || (!category && !reviewedTags.length)
-              }
-            >
-              {pending === "apply" ? "Applying…" : "Apply"}
-            </Button>
-            <Button
-              type="button"
-              disabled={pending === "apply"}
-              onClick={() => {
-                setDraft(undefined);
-                setError("");
-              }}
-            >
-              Dismiss
-            </Button>
-          </div>
-        </form>
+    <form onSubmit={apply} className="organization-review">
+      <p className="field-help">
+        Review the suggestion before applying. Your existing tags will stay on this model.
+      </p>
+      <p className="field-help">Current category: {draft.base.category_name ?? "Uncategorized"}</p>
+      <CategoryEditor category={category} disabled={blocked} suggestion onChange={setCategory} />
+      <label htmlFor="suggested-tags">Tags to add</label>
+      <Input
+        id="suggested-tags"
+        value={tags}
+        onChange={(event) => setTags(event.target.value)}
+        disabled={blocked || draft.tag_slots === 0}
+        maxLength={5 * (48 * 2 + 2)}
+        aria-describedby="suggested-tags-help"
+      />
+      <p className="field-help" id="suggested-tags-help">
+        {draft.tag_slots > 0
+          ? `Use up to ${draft.tag_slots} tags, separated by commas. New names become shared tags.`
+          : "This model already has the maximum of 20 tags."}
+      </p>
+      {tooManyTags && (
+        <p className="error" role="alert">
+          Remove tags before applying.
+        </p>
       )}
-      {applied && <p role="status">Organization applied.</p>}
+      {stale && (
+        <p className="error" role="alert">
+          The model changed. Dismiss this draft and request a new suggestion.
+        </p>
+      )}
+      <div className="part-actions">
+        <Button type="submit" variant="primary" disabled={!canApply}>
+          {applying ? "Applying…" : "Apply"}
+        </Button>
+        <Button type="button" disabled={applying} onClick={onDismiss}>
+          Dismiss
+        </Button>
+      </div>
       {error && (
         <p className="error" role="alert">
           {error}
         </p>
       )}
-    </section>
+    </form>
   );
 }
 
