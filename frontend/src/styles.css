@@ -70,12 +70,6 @@
     flex: 1 1 10rem;
     min-width: 0;
   }
-  .sort-select {
-    border: 1px solid #dce5e8;
-    border-radius: 0.5rem;
-    background: white;
-    padding: 0.45rem 0.6rem;
-  }
   .text-link {
     color: #14665a;
     font-weight: 600;

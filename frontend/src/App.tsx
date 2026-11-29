@@ -3,6 +3,7 @@ import {
   Badge,
   Brand,
   Button,
+  Dropdown,
   Header,
   Input,
   Navbar,
@@ -14,6 +15,7 @@ import {
 import {
   ArrowDownTrayIcon,
   Bars2Icon,
+  ChevronDownIcon,
   FolderIcon,
   HeartIcon,
   HomeIcon,
@@ -221,7 +223,9 @@ function readLibraryFilters(params: URLSearchParams) {
       ? String(Number(categoryParam))
       : "";
   const sortParam = params.get("sort") ?? "";
-  const sort = Object.hasOwn(sortOptions, sortParam) ? sortParam : "newest";
+  const sort = Object.hasOwn(sortOptions, sortParam)
+    ? (sortParam as keyof typeof sortOptions)
+    : "newest";
   const favorites = params.get("favorites") === "true";
   return { search, tag, category, sort, favorites };
 }
@@ -238,6 +242,7 @@ function LibraryPage({
 
   const { search, tag, category, sort, favorites } = filters;
   const searchInput = useRef<HTMLInputElement>(null);
+  const sortInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (window.location.hash === `#${modelSearchId}`) searchInput.current?.focus();
   }, []);
@@ -279,19 +284,35 @@ function LibraryPage({
             {tag && <input type="hidden" name="tag" value={tag} />}
             {category && <input type="hidden" name="category" value={category} />}
             {favorites && <input type="hidden" name="favorites" value="true" />}
-            <select
-              aria-label="Sort models"
-              className="sort-select"
-              name="sort"
-              defaultValue={sort}
-              onChange={(event) => event.currentTarget.form?.requestSubmit()}
-            >
-              {Object.entries(sortOptions).map(([value, label]) => (
-                <option value={value} key={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
+            <input ref={sortInput} type="hidden" name="sort" value={sort} />
+            <Dropdown>
+              <Dropdown.Trigger>
+                <Button
+                  type="button"
+                  iconTrailing={ChevronDownIcon}
+                  aria-label={`Sort models: ${sortOptions[sort]}`}
+                >
+                  {sortOptions[sort]}
+                </Button>
+              </Dropdown.Trigger>
+              <Dropdown.Menu>
+                <Dropdown.RadioGroup
+                  value={sort}
+                  onValueChange={(value) => {
+                    const input = sortInput.current;
+                    if (!input || value === sort) return;
+                    input.value = value;
+                    input.form?.requestSubmit();
+                  }}
+                >
+                  {Object.entries(sortOptions).map(([value, label]) => (
+                    <Dropdown.Radio value={value} key={value}>
+                      {label}
+                    </Dropdown.Radio>
+                  ))}
+                </Dropdown.RadioGroup>
+              </Dropdown.Menu>
+            </Dropdown>
             <Button type="submit">Search</Button>
             {search && (
               <a className="text-link" href={libraryUrl({ ...filters, search: "" })}>

@@ -9,6 +9,10 @@ description: Apply Makerbucket's frontend design preferences when building, styl
 
 Use the official [Flux UI React `Badge`](https://fluxui.dev/react/components/badge) from `@fluxui-dev/react` with its default, slightly rounded corners. Omit the `rounded` prop and avoid CSS that makes badges pill-shaped. Use this shape for tags, categories, counts, and removable badges.
 
+## Dropdowns
+
+Favor the [Flux UI React `Dropdown`](https://fluxui.dev/react/components/dropdown) over native dropdowns. Follow the example styling: use a default Flux `Button` with a trailing `ChevronDownIcon`, and use `Dropdown.RadioGroup` for mutually exclusive options such as sort order.
+
 ## Text links
 
 Do not underline text links, including on hover or focus. Use color or a background change for hover feedback, and keep a visible keyboard focus indicator.
