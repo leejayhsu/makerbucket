@@ -332,18 +332,18 @@
     font-weight: 650;
     margin-block-end: 0.5rem;
   }
-  .bulk-organization {
+  .bulk-model-actions {
     display: grid;
     gap: 0.5rem;
     margin-block-end: 1rem;
     overflow-wrap: anywhere;
   }
-  .bulk-organization[data-selecting="true"] {
+  .bulk-model-actions[data-selecting="true"] {
     position: sticky;
     inset-block-start: 0.5rem;
     z-index: 2;
   }
-  .bulk-organization .part-actions {
+  .bulk-model-actions .part-actions {
     flex-wrap: wrap;
   }
   .organization-results > li {

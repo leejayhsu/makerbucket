@@ -8,7 +8,7 @@ Name sorting compares digits by numeric value: `Part 2` comes before `Part 10` i
 
 On a model page, use **Download all as ZIP** to save all parts and attachments together with their original bytes. The archive uses a flat file list and adds numbers before the extension when names would collide. Individual downloads are still available.
 
-Select the heart on a model page to add or remove a shared favorite. In the model library, open **Filters** to show only favorites, choose a category, or select tags. Models must have all selected tags. Open search with the magnifying glass in the header. You can bookmark the library with its search, filters, and sort settings.
+Select the heart on a model page to add or remove a shared favorite. In the library, choose **Select models**, tick up to eight on the current page, then choose the **Add to Favorites** heart. In the model library, open **Filters** to show only favorites, choose a category, or select tags. Models must have all selected tags. Open search with the magnifying glass in the header. You can bookmark the library with its search, filters, and sort settings.
 
 Use the pencil next to the model title to rename it, then click Save or press Enter. Notes save after one second of inactivity, and tag and category changes save as soon as you select or remove them.
 
@@ -59,7 +59,7 @@ model = "your-model-id"
 
 Use the full OpenAI-compatible chat completions URL. The provider must return a JSON object as the chat reply. The endpoint, model ID, and optional bearer key stay on the server. In Docker, use an address reachable from the container; `127.0.0.1` refers to the container itself.
 
-On a model page, choose **Suggest organization**. In the library, choose **Organize with AI**, select up to eight models on the current page, and choose **Request suggestions**. The batch requests one suggestion at a time. You can stop the batch, keep reviewing completed drafts, and retry individual requests. Leaving the page discards unapplied drafts.
+On a model page, choose **Suggest organization**. In the library, choose **Select models**, select up to eight models on the current page, and choose **Request suggestions**. The batch requests one suggestion at a time. You can stop the batch, keep reviewing completed drafts, and retry individual requests. Leaving the page discards unapplied drafts.
 
 Requesting a suggestion sends the saved model name, 3D filenames, notes if present, current category and tags, and up to 100 category choices and 200 shared tag choices in alphabetical order. Makerbucket sends no originals, previews, or attachment names or contents. Choose a local or LAN provider to keep this metadata on your network. Makerbucket allows two requests at a time, with a 30-second timeout and a 16 KiB response limit.
 

@@ -41,7 +41,7 @@ import { UploadFilePicker, uploadBody, type QueuedFile } from "./UploadFilePicke
 const Viewer = lazy(() => import("./Viewer"));
 const maxModelFiles = 32;
 const maxTags = 20;
-const maxOrganizationBatch = 8;
+const maxModelSelection = 8;
 
 type ModelFile = { id: number; name: string; size: number };
 type Category = { id: number; name: string };
@@ -141,6 +141,14 @@ async function checkedRequest(url: string, options?: RequestInit) {
     throw new Error((await response.text()) || `Request failed (${response.status}).`);
   }
   return response;
+}
+
+function updateFavorite(id: string, favorite: boolean) {
+  return checkedRequest(`/api/models/${id}/favorite`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ favorite }),
+  });
 }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
@@ -345,11 +353,15 @@ function FilterForm({
   );
 }
 
+type FavoriteResult = { confirmed: number; total: number };
+
 function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number }) {
   const [thumbnails] = useState(() => new ThumbnailQueue());
   useEffect(() => thumbnails.connect(), [thumbnails]);
   const { data: organization } = useResource<{ enabled: boolean }>("/api/organization");
   const [selection, setSelection] = useState<Set<string> | "batch" | null>(null);
+  const [savingFavorites, setSavingFavorites] = useState(false);
+  const [favoriteResult, setFavoriteResult] = useState<FavoriteResult>();
   const [version, setVersion] = useState(0);
 
   const { search, tags, category, sort, favorites } = filters;
@@ -361,6 +373,10 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
   query.delete("tag");
   if (tags.length) query.set("tags", tags.join(","));
   const { data, error } = useResource<ModelPage>(`/api/models?${query}`, version);
+  const selectedModels =
+    selection && selection !== "batch"
+      ? (data?.models.filter((model) => selection.has(model.id)) ?? [])
+      : [];
   const isFiltered = Boolean(search || tags.length || category);
   const filterCount = tags.length + Number(Boolean(category)) + Number(favorites);
   const selectedCategory = category
@@ -369,6 +385,27 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
         name: category === "0" ? "Uncategorized" : categoryError ? "Unavailable" : "Loading…",
       })
     : null;
+
+  async function addToFavorites() {
+    if (savingFavorites || !selectedModels.length) return;
+    setSavingFavorites(true);
+    setFavoriteResult(undefined);
+    const failed = new Set<string>();
+    for (const { id } of selectedModels) {
+      try {
+        await updateFavorite(id, true);
+      } catch {
+        failed.add(id);
+      }
+    }
+    setSelection(failed);
+    setFavoriteResult({
+      confirmed: selectedModels.length - failed.size,
+      total: selectedModels.length,
+    });
+    setVersion((current) => current + 1);
+    setSavingFavorites(false);
+  }
 
   return (
     <>
@@ -424,9 +461,9 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
                 </Dropdown.RadioGroup>
               </Dropdown.Menu>
             </Dropdown>
-            {organization?.enabled && !!data?.models.length && selection === null && (
+            {!!data?.models.length && selection === null && (
               <Button type="button" onClick={() => setSelection(new Set())}>
-                Organize with AI
+                Select models
               </Button>
             )}
           </div>
@@ -464,15 +501,18 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
           )}
           {!data && !error && <p role="status">Loading library…</p>}
           {selection !== null && (
-            <BulkOrganization
-              models={
-                selection === "batch"
-                  ? []
-                  : (data?.models.filter((model) => selection.has(model.id)) ?? [])
-              }
+            <BulkModelActions
+              models={selectedModels}
+              canOrganize={organization?.enabled === true}
+              savingFavorites={savingFavorites}
+              favoriteResult={favoriteResult}
+              onFavorite={() => void addToFavorites()}
               onStart={() => setSelection("batch")}
               onSave={() => setVersion((current) => current + 1)}
-              onClose={() => setSelection(null)}
+              onClose={() => {
+                setSelection(null);
+                setFavoriteResult(undefined);
+              }}
             />
           )}
           {data && (
@@ -507,10 +547,11 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
                           aria-label={`Select ${model.title}`}
                           checked={selection.has(model.id)}
                           disabled={
-                            !selection.has(model.id) && selection.size >= maxOrganizationBatch
+                            savingFavorites ||
+                            (!selection.has(model.id) && selectedModels.length >= maxModelSelection)
                           }
                           onChange={(event) => {
-                            const next = new Set(selection);
+                            const next = new Set(selectedModels.map(({ id }) => id));
                             if (event.target.checked) next.add(model.id);
                             else next.delete(model.id);
                             setSelection(next);
@@ -1339,13 +1380,21 @@ type OrganizationEntry = OrganizationTarget &
     | { state: "failed"; message: string }
   );
 
-function BulkOrganization({
+function BulkModelActions({
   models,
+  canOrganize,
+  savingFavorites,
+  favoriteResult,
+  onFavorite,
   onStart,
   onSave,
   onClose,
 }: {
   models: OrganizationTarget[];
+  canOrganize: boolean;
+  savingFavorites: boolean;
+  favoriteResult: FavoriteResult | undefined;
+  onFavorite: () => void;
   onStart: () => void;
   onSave: () => void;
   onClose: () => void;
@@ -1356,8 +1405,10 @@ function BulkOrganization({
   const runController = useRef<AbortController | null>(null);
   const batchHeading = useRef<HTMLHeadingElement>(null);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const selecting = entries.length === 0;
+  const favoriteFailures = favoriteResult ? favoriteResult.total - favoriteResult.confirmed : 0;
   useEffect(() => () => runController.current?.abort(), []);
-  useEffect(() => batchHeading.current?.focus(), []);
+  useEffect(() => batchHeading.current?.focus(), [selecting]);
   useEffect(() => {
     if (reviewing) reviewHeading.current?.focus();
   }, [reviewing]);
@@ -1421,46 +1472,64 @@ function BulkOrganization({
 
   return (
     <section
-      className="panel bulk-organization"
-      data-selecting={entries.length === 0}
-      aria-labelledby="bulk-organization-heading"
+      className="panel bulk-model-actions"
+      data-selecting={selecting}
+      aria-labelledby="bulk-model-heading"
     >
-      <h2 id="bulk-organization-heading" ref={batchHeading} tabIndex={-1}>
-        Organize models with AI
+      <h2 id="bulk-model-heading" ref={batchHeading} tabIndex={-1}>
+        {selecting ? "Select models on this page" : "Organize models with AI"}
       </h2>
-      {entries.length === 0 ? (
+      {selecting ? (
         <>
-          <p>
-            Select up to {maxOrganizationBatch} models on this page. Review and apply each
-            suggestion individually.
-          </p>
           <p role="status">
-            {models.length} of {maxOrganizationBatch} selected
+            {savingFavorites
+              ? "Adding to Favorites…"
+              : `${models.length} of ${maxModelSelection} selected`}
           </p>
           <div className="part-actions">
             <Button
               type="button"
-              variant="primary"
-              disabled={!models.length}
-              onClick={() => {
-                setEntries(
-                  models.map<OrganizationEntry>(({ id, title }) => ({
-                    id,
-                    title,
-                    state: "waiting",
-                  })),
-                );
-                onStart();
-                batchHeading.current?.focus();
-                void run(models);
-              }}
-            >
-              Request suggestions
-            </Button>
-            <Button type="button" onClick={onClose}>
-              Cancel
+              icon={HeartIcon}
+              tooltip="Add to Favorites"
+              aria-label="Add to Favorites"
+              disabled={savingFavorites || !models.length}
+              onClick={onFavorite}
+            />
+            {canOrganize && (
+              <Button
+                type="button"
+                variant="primary"
+                disabled={savingFavorites || !models.length}
+                onClick={() => {
+                  setEntries(
+                    models.map<OrganizationEntry>(({ id, title }) => ({
+                      id,
+                      title,
+                      state: "waiting",
+                    })),
+                  );
+                  onStart();
+                  void run(models);
+                }}
+              >
+                Request suggestions
+              </Button>
+            )}
+            <Button type="button" disabled={savingFavorites} onClick={onClose}>
+              Cancel selection
             </Button>
           </div>
+          {favoriteResult && (
+            <p
+              className={favoriteFailures ? "error" : undefined}
+              role={favoriteFailures ? "alert" : "status"}
+            >
+              Favorites confirmed for {favoriteResult.confirmed} of {favoriteResult.total} selected
+              models.
+              {favoriteFailures > 0 &&
+                ` ${favoriteFailures} ${favoriteFailures === 1 ? "update" : "updates"} failed.`}
+            </p>
+          )}
         </>
       ) : (
         <>
@@ -2086,11 +2155,7 @@ function ModelPage({ id }: { id: string }) {
     setSavingFavorite(true);
     setFavoriteError("");
     try {
-      await checkedRequest(`/api/models/${id}/favorite`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ favorite }),
-      });
+      await updateFavorite(id, favorite);
       setData((current) => current && { ...current, favorite });
     } catch (failure) {
       setFavoriteError(failure instanceof Error ? failure.message : "Could not update favorite.");
