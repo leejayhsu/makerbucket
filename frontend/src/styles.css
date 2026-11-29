@@ -261,10 +261,15 @@
   .metadata-panel {
     scroll-margin-top: 1rem;
   }
-  .model-delete {
+  .model-delete,
+  .model-organization {
     margin-block-start: 1rem;
     border-top: 1px solid #dce5e8;
     padding-block-start: 0.75rem;
+  }
+  .model-organization h3 {
+    font-weight: 650;
+    margin-block-end: 0.5rem;
   }
   .upload-panel label span {
     font-weight: 400;

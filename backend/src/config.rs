@@ -1,3 +1,4 @@
+use crate::library::organization::{Ai, AiSettings};
 use serde::Deserialize;
 use std::{env, io, net::SocketAddr, path::PathBuf};
 use tokio::fs;
@@ -7,12 +8,14 @@ pub struct Config {
     pub database: PathBuf,
     pub library: PathBuf,
     pub web: PathBuf,
+    pub ai: Option<Ai>,
 }
 
 #[derive(Default, Deserialize)]
 struct Settings {
     listen: Option<SocketAddr>,
     web_dir: Option<PathBuf>,
+    ai: Option<AiSettings>,
 }
 
 impl Config {
@@ -77,6 +80,7 @@ impl Config {
             database: config.join("library.sqlite3"),
             library,
             web,
+            ai: settings.ai.map(Ai::new).transpose()?,
         })
     }
 }

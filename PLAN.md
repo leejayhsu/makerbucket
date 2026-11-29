@@ -55,11 +55,11 @@ Thumbnails use each model’s first 3D part and the same limits as the interacti
 
 ### 4. Add AI-assisted organization
 
-Thingport's `backend/src/services/aiCategorizationService.ts` provides the reference for category review. Makerbucket will add tag suggestions and keep requests manual.
+Thingport's `backend/src/services/aiCategorizationService.ts` provides the reference for category review. Makerbucket also suggests tags and runs only on manual request. The server shares one HTTP client and allows two in-flight provider requests, each with bounded catalog choices and a 16 KiB response limit; review drafts live in the browser.
 
-- [ ] Put a **Suggest organization** action on a model page. Use the title, model filenames, current category, existing tags, and optional notes to suggest one existing category or no match, plus a small set of tags. Prefer reusing existing tags.
-- [ ] Show an editable draft with Apply and Dismiss. Revalidate the draft on Apply and detect if the model metadata changed while the draft was open. Add suggested tags without removing existing ones. Applying a suggestion changes metadata only.
-- [ ] Configure the endpoint, model ID, and any API key on the server. Send only the documented model metadata and category and tag choices; no model file bytes or previews. Keep the action unavailable until configured. Limit concurrent requests, set timeouts, and surface provider failures without changing saved metadata.
+- [x] Put a **Suggest organization** action on a model page. Use the title, model filenames, current category, existing tags, and optional notes to suggest one existing category or no match, plus a small set of tags. Prefer reusing existing tags.
+- [x] Show an editable draft with Apply and Dismiss. Revalidate the draft on Apply and detect if the model metadata changed while the draft was open. Add suggested tags without removing existing ones. Applying a suggestion changes metadata only.
+- [x] Configure the endpoint, model ID, and any API key on the server. Send only the documented model metadata and category and tag choices; no model file bytes or previews. Keep the action unavailable until configured. Limit concurrent requests, set timeouts, and surface provider failures without changing saved metadata.
 - [ ] Once the single-model flow works, add a bulk action for selected models if needed for initial library cleanup. Keep bounded work and reviewable results.
 
 ### 5. Deploy and verify on the homeserver

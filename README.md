@@ -34,6 +34,23 @@ listen = "127.0.0.1:28473"
 web_dir = "frontend/dist"
 ```
 
+### Optional AI organization
+
+To enable **Suggest organization** on model pages, add an `[ai]` section to `settings.toml` and restart Makerbucket:
+
+```toml
+[ai]
+endpoint = "http://127.0.0.1:11434/v1/chat/completions"
+model = "your-model-id"
+# api_key = "your-provider-key" # Omit if the provider does not require a key.
+```
+
+Use the full OpenAI-compatible chat completions URL. The provider must return a JSON object as the chat reply. The endpoint, model ID, and optional bearer key stay on the server. In Docker, use an address reachable from the container; `127.0.0.1` refers to the container itself.
+
+Only clicking **Suggest organization** sends data: the saved model name, 3D filenames, notes if present, current category and tags, and up to 100 category choices and 200 shared tag choices in alphabetical order. Makerbucket sends no originals, previews, or attachment names or contents. Choose a local or LAN provider to keep this metadata on your network. Makerbucket allows two requests at a time, with a 30-second timeout and a 16 KiB response limit.
+
+Review and edit the proposed category and up to five tags before choosing **Apply** or **Dismiss**. No category match keeps the current category. Applying retains the model's existing tags; new names in the draft become shared tags. If the model changed while the draft was open, reload and request a fresh suggestion. Manual editing stays available without AI.
+
 ## Run with Docker Compose
 
 The included [`compose.yaml`](compose.yaml) uses two host bind mounts, like Radarr and Sonarr: `/config` for settings and SQLite, and `/data/media/3d-print/makerbucket` for the original files and attachments. You can put `/config` on the system disk and the library on a USB drive. If you manage your own Compose file, you can also bind a shared data root (such as `/mnt/hd1/data`) to `/data`; the image uses the same library subdirectory.
@@ -80,7 +97,7 @@ For a complete backup, stop Makerbucket and copy both directories together (or c
 
 ## Scope
 
-The Three.js viewer supports orbit, pan, zoom, and reset. It handles binary and ASCII STL, standard 3MF models, and STEP/STP geometry. STEP tessellation runs in a browser worker and loads WebAssembly only when needed. Library cards show thumbnails of their first 3D part as you browse; oversized or unsupported previews show a placeholder. Files over 24 MiB, overly complex models, and 3MF projects with unsupported slicer features can still be downloaded as originals. Optional AI organization is planned.
+The Three.js viewer supports orbit, pan, zoom, and reset. It handles binary and ASCII STL, standard 3MF models, and STEP/STP geometry. STEP tessellation runs in a browser worker and loads WebAssembly only when needed. Library cards show thumbnails of their first 3D part as you browse; oversized or unsupported previews show a placeholder. Files over 24 MiB, overly complex models, and 3MF projects with unsupported slicer features can still be downloaded as originals.
 
 Makerbucket has no accounts or sign-in. Website import and playlist syncing, OpenSCAD, mesh editing, and AI-assisted design are outside the project scope.
 

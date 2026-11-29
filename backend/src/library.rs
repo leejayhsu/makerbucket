@@ -1,3 +1,5 @@
+pub mod organization;
+
 use axum::{
     Json,
     body::Body,
@@ -32,6 +34,7 @@ pub struct AppState {
     pub db: SqlitePool,
     pub files: PathBuf,
     pub upload_slots: Semaphore,
+    pub ai: Option<organization::Ai>,
 }
 
 enum FileFormat {

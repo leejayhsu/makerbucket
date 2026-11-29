@@ -669,10 +669,12 @@ function CategoryEditor({
   initialCategory,
   disabled,
   onChange,
+  suggestion = false,
 }: {
   initialCategory: Category | null;
   disabled: boolean;
-  onChange: () => void;
+  onChange: (category: Category | null) => void;
+  suggestion?: boolean;
 }) {
   const [category, setCategory] = useState(initialCategory);
   const [draft, setDraft] = useState("");
@@ -685,10 +687,11 @@ function CategoryEditor({
     (option) =>
       option.id !== category?.id && option.name.toLowerCase().includes(search.toLowerCase()),
   );
+  const fieldId = suggestion ? "suggested-category" : "model-category";
 
   return (
     <>
-      <label htmlFor="model-category">Category</label>
+      <label htmlFor={fieldId}>{suggestion ? "Suggested category" : "Category"}</label>
       <input type="hidden" name="category_id" value={category?.id ?? ""} />
       {category && (
         <div>
@@ -699,7 +702,7 @@ function CategoryEditor({
               disabled={disabled}
               onClick={() => {
                 setCategory(null);
-                onChange();
+                onChange(null);
                 input.current?.focus();
               }}
             />
@@ -718,15 +721,15 @@ function CategoryEditor({
           if (!option) return;
           setCategory(option);
           setDraft("");
-          onChange();
+          onChange(option);
         }}
       >
         <Combobox.Input
           render={<Input />}
           ref={input}
-          id="model-category"
+          id={fieldId}
           placeholder={category ? "Find a different category" : "Find an existing category"}
-          aria-describedby="category-help"
+          aria-describedby={`${fieldId}-help`}
         />
         <Combobox.Portal>
           <Combobox.Positioner className="tag-options-positioner" sideOffset={4}>
@@ -745,13 +748,188 @@ function CategoryEditor({
           </Combobox.Positioner>
         </Combobox.Portal>
       </Combobox.Root>
-      <p className="field-help" id="category-help">
-        Choose one category and save your changes.{" "}
-        <a className="text-link" href="/categories">
-          Manage categories
-        </a>
+      <p className="field-help" id={`${fieldId}-help`}>
+        {suggestion ? (
+          category ? (
+            "Applying will assign this category."
+          ) : (
+            "No change to the current category."
+          )
+        ) : (
+          <>
+            Choose one category and save your changes.{" "}
+            <a className="text-link" href="/categories">
+              Manage categories
+            </a>
+          </>
+        )}
       </p>
     </>
+  );
+}
+
+type OrganizationDraft = {
+  base: { revision: number; category_name: string | null; filenames: string[] };
+  category: Category | null;
+  tags: string[];
+  tag_slots: number;
+};
+
+function ModelOrganization({
+  model,
+  busy,
+  dirty,
+  onApplying,
+  onSave,
+}: {
+  model: ModelMetadata;
+  busy: boolean;
+  dirty: boolean;
+  onApplying: (applying: boolean) => void;
+  onSave: (model: ModelMetadata) => void;
+}) {
+  const { data: status } = useResource<{ enabled: boolean }>("/api/organization");
+  const [draft, setDraft] = useState<OrganizationDraft>();
+  const [tags, setTags] = useState("");
+  const [category, setCategory] = useState<Category | null>(null);
+  const [pending, setPending] = useState<"suggest" | "apply">();
+  const [error, setError] = useState("");
+  const [applied, setApplied] = useState(false);
+  if (!status?.enabled) return null;
+
+  const url = `/api/models/${model.id}/organization`;
+  const stale = draft !== undefined && draft.base.revision !== model.revision;
+  const reviewedTags = tags
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter(Boolean);
+  const blocked = busy || pending !== undefined;
+  const tooManyTags = draft !== undefined && reviewedTags.length > draft.tag_slots;
+
+  async function suggest() {
+    setPending("suggest");
+    setError("");
+    setApplied(false);
+    try {
+      const next = await request<OrganizationDraft>(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revision: model.revision }),
+      });
+      setTags(next.tags.join(", "));
+      setCategory(next.category);
+      setDraft(next);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not suggest organization.");
+    } finally {
+      setPending(undefined);
+    }
+  }
+
+  async function apply(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!draft || stale || blocked || dirty || tooManyTags) return;
+    setPending("apply");
+    onApplying(true);
+    setError("");
+    try {
+      const metadata = await request<ModelMetadata>(url, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          base: draft.base,
+          category,
+          tags: reviewedTags,
+        }),
+      });
+      onSave(metadata);
+      setDraft(undefined);
+      setApplied(true);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not apply organization.");
+    } finally {
+      setPending(undefined);
+      onApplying(false);
+    }
+  }
+
+  return (
+    <section className="model-organization" aria-labelledby="model-organization-heading">
+      <h3 id="model-organization-heading">AI organization</h3>
+      {!draft ? (
+        <Button type="button" onClick={suggest} disabled={blocked || dirty}>
+          {pending === "suggest" ? "Requesting suggestion…" : "Suggest organization"}
+        </Button>
+      ) : (
+        <form onSubmit={apply}>
+          <p className="field-help">
+            Review the suggestion before applying. Your existing tags will stay on this model.
+          </p>
+          <CategoryEditor
+            initialCategory={draft.category}
+            disabled={blocked || stale}
+            suggestion
+            onChange={setCategory}
+          />
+          <label htmlFor="suggested-tags">Tags to add</label>
+          <Input
+            id="suggested-tags"
+            value={tags}
+            onChange={(event) => setTags(event.target.value)}
+            disabled={blocked || stale || draft.tag_slots === 0}
+            maxLength={5 * (48 * 2 + 2)}
+            aria-describedby="suggested-tags-help"
+          />
+          <p className="field-help" id="suggested-tags-help">
+            {draft.tag_slots > 0
+              ? `Use up to ${draft.tag_slots} tags, separated by commas. New names become shared tags.`
+              : "This model already has the maximum of 20 tags."}
+          </p>
+          {tooManyTags && (
+            <p className="error" role="alert">
+              Remove tags before applying.
+            </p>
+          )}
+          {stale && (
+            <p className="error" role="alert">
+              The model changed. Dismiss this draft and request a new suggestion.
+            </p>
+          )}
+          <div className="part-actions">
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={
+                blocked || dirty || stale || tooManyTags || (!category && !reviewedTags.length)
+              }
+            >
+              {pending === "apply" ? "Applying…" : "Apply"}
+            </Button>
+            <Button
+              type="button"
+              disabled={pending === "apply"}
+              onClick={() => {
+                setDraft(undefined);
+                setError("");
+              }}
+            >
+              Dismiss
+            </Button>
+          </div>
+        </form>
+      )}
+      {dirty && (
+        <p className="field-help">
+          Save your changes to model details before using AI organization.
+        </p>
+      )}
+      {applied && <p role="status">Organization applied.</p>}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -764,12 +942,21 @@ function ModelDetails({
 }) {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [applying, setApplying] = useState(false);
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const busy = saving || deleting || applying;
+
+  function edited() {
+    setSaved(false);
+    setDirty(true);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     const fields = new FormData(event.currentTarget);
     const tags = fields.getAll("tags");
     const categoryId = fields.get("category_id");
@@ -790,6 +977,7 @@ function ModelDetails({
       });
       onSave(metadata);
       setSaved(true);
+      setDirty(false);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Saving failed.");
     } finally {
@@ -815,7 +1003,7 @@ function ModelDetails({
   return (
     <section id="model-details" className="panel metadata-panel" aria-labelledby="metadata-heading">
       <h2 id="metadata-heading">Model details</h2>
-      <form key={model.revision} onSubmit={submit} onChange={() => setSaved(false)}>
+      <form key={model.revision} onSubmit={submit}>
         <label htmlFor="model-title">Model name</label>
         <Input
           id="model-title"
@@ -823,7 +1011,8 @@ function ModelDetails({
           defaultValue={model.title}
           maxLength={160}
           required
-          disabled={saving}
+          disabled={busy}
+          onChange={edited}
         />
         <label htmlFor="model-notes">Notes</label>
         <Textarea
@@ -833,16 +1022,13 @@ function ModelDetails({
           maxLength={4000}
           rows={4}
           placeholder="Print settings, material, or anything you want to remember"
-          disabled={saving}
+          disabled={busy}
+          onChange={edited}
         />
-        <CategoryEditor
-          initialCategory={model.category}
-          disabled={saving}
-          onChange={() => setSaved(false)}
-        />
-        <TagEditor initialTags={model.tags} disabled={saving} onChange={() => setSaved(false)} />
+        <CategoryEditor initialCategory={model.category} disabled={busy} onChange={edited} />
+        <TagEditor initialTags={model.tags} disabled={busy} onChange={edited} />
         <div className="part-actions">
-          <Button variant="primary" type="submit" disabled={saving || deleting}>
+          <Button variant="primary" type="submit" disabled={busy}>
             {saving ? "Saving…" : "Save details"}
           </Button>
           {saved && <p role="status">Details saved.</p>}
@@ -853,8 +1039,18 @@ function ModelDetails({
           </p>
         )}
       </form>
+      <ModelOrganization
+        model={model}
+        busy={busy}
+        dirty={dirty}
+        onApplying={setApplying}
+        onSave={(metadata) => {
+          setSaved(false);
+          onSave(metadata);
+        }}
+      />
       <div className="model-delete">
-        <Button type="button" disabled={saving || deleting} onClick={deleteModel}>
+        <Button type="button" disabled={busy} onClick={deleteModel}>
           {deleting ? "Deleting…" : "Delete model"}
         </Button>
         {deleteError && (

@@ -7,7 +7,7 @@ use axum::{
     handler::Handler,
     routing::{delete, get, get_service, post},
 };
-use library::AppState;
+use library::{AppState, organization};
 use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use tokio::{net::TcpListener, signal, sync::Semaphore};
@@ -38,6 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         db,
         files: config.library,
         upload_slots: Semaphore::new(2),
+        ai: config.ai,
     };
     library::resume_storage_deletions(&state).await?;
     let upload_limit = DefaultBodyLimit::max(256 * 1024 * 1024);
@@ -58,6 +59,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(library::append_files.layer(upload_limit)),
         )
         .route("/models/{id}/files/{file_id}", delete(library::delete_file))
+        .route("/organization", get(organization::status))
+        .route(
+            "/models/{id}/organization",
+            post(organization::suggest)
+                .patch(organization::apply)
+                .layer(DefaultBodyLimit::max(32 * 1024)),
+        )
         .route("/files/{id}", get(library::download))
         .route("/tags", get(library::list_tags).post(library::create_tag))
         .route(
