@@ -295,9 +295,30 @@ pub struct TagPage {
     has_more: bool,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum TagSort {
+    #[default]
+    Name,
+    Popular,
+    LeastPopular,
+}
+
+#[derive(Deserialize)]
+pub struct TagQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    page: u32,
+    #[serde(default)]
+    sort: TagSort,
+    #[serde(default)]
+    hide_rare: bool,
+}
+
 pub async fn list_tags(
     State(state): SharedState,
-    Query(query): Query<CatalogQuery>,
+    Query(query): Query<TagQuery>,
 ) -> Result<Json<TagPage>> {
     let search = query.q.trim().to_lowercase();
     if search.chars().count() > MAX_TAG_CHARS {
@@ -305,13 +326,23 @@ pub async fn list_tags(
             "Tag search is limited to 48 characters.",
         ));
     }
-    let mut tags = sqlx::query_as(
+    let order = match query.sort {
+        TagSort::Name => "(t.name = ?1) DESC, t.name",
+        TagSort::Popular => "model_count DESC, t.name",
+        TagSort::LeastPopular => "model_count ASC, t.name",
+    };
+    let mut tags = sqlx::query_as(&format!(
         "SELECT t.id, t.name AS tag,
              (SELECT COUNT(*) FROM model_tags WHERE tag = t.name) AS model_count
-         FROM tags t WHERE ?1 = '' OR instr(t.name, ?1) > 0
-         ORDER BY (t.name = ?1) DESC, t.name LIMIT ?2 OFFSET ?3",
-    )
+         FROM tags t
+         WHERE (?1 = '' OR instr(t.name, ?1) > 0)
+           AND (NOT ?2 OR EXISTS (
+               SELECT 1 FROM model_tags WHERE tag = t.name LIMIT 1 OFFSET 1
+           ))
+         ORDER BY {order} LIMIT ?3 OFFSET ?4",
+    ))
     .bind(search)
+    .bind(query.hide_rare)
     .bind(PAGE_SIZE + 1)
     .bind(i64::from(query.page) * PAGE_SIZE)
     .fetch_all(&state.db)

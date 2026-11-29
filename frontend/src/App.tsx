@@ -546,14 +546,38 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
   );
 }
 
+const tagSortOptions = {
+  popular: "Most used",
+  "least-popular": "Least used",
+  name: "Name (A–Z)",
+};
+
 function CatalogPage({ kind }: { kind: "tag" | "category" }) {
   const isTag = kind === "tag";
   const path = isTag ? "/tags" : "/categories";
   const heading = isTag ? "Tags" : "Categories";
   const plural = heading.toLowerCase();
-  const page = currentPage(new URLSearchParams(window.location.search));
+  const params = new URLSearchParams(window.location.search);
+  const page = currentPage(params);
+  const requestedSort = params.get("sort");
+  const sort =
+    requestedSort === "name" || requestedSort === "least-popular" ? requestedSort : "popular";
+  const hideRare = isTag && params.get("hide_rare") === "true";
+
+  function catalogQuery(index: number, tagSort: string = sort, hide = hideRare) {
+    const query = new URLSearchParams({ page: String(index) });
+    if (isTag) {
+      query.set("sort", tagSort);
+      if (hide) query.set("hide_rare", "true");
+    }
+    return query;
+  }
+
   const [version, setVersion] = useState(0);
-  const { data, error } = useResource<TagPage | CategoryPage>(`/api${path}?page=${page}`, version);
+  const { data, error } = useResource<TagPage | CategoryPage>(
+    `/api${path}?${catalogQuery(page)}`,
+    version,
+  );
   const entries =
     data &&
     ("tags" in data
@@ -670,6 +694,47 @@ function CatalogPage({ kind }: { kind: "tag" | "category" }) {
             Start a tag merge
           </Button>
         ))}
+      {isTag && (
+        <div className="library-toolbar">
+          <Dropdown>
+            <Dropdown.Trigger>
+              <Button
+                type="button"
+                iconTrailing={ChevronDownIcon}
+                aria-label={`Sort tags: ${tagSortOptions[sort]}`}
+                disabled={busy || merging || editing !== undefined}
+              >
+                {tagSortOptions[sort]}
+              </Button>
+            </Dropdown.Trigger>
+            <Dropdown.Menu>
+              <Dropdown.RadioGroup
+                value={sort}
+                onValueChange={(value) => {
+                  if (value !== sort) window.location.assign(`${path}?${catalogQuery(0, value)}`);
+                }}
+              >
+                {Object.entries(tagSortOptions).map(([value, label]) => (
+                  <Dropdown.Radio value={value} key={value}>
+                    {label}
+                  </Dropdown.Radio>
+                ))}
+              </Dropdown.RadioGroup>
+            </Dropdown.Menu>
+          </Dropdown>
+          <label className="filter-checkbox">
+            <input
+              type="checkbox"
+              checked={hideRare}
+              disabled={busy || merging || editing !== undefined}
+              onChange={(event) => {
+                window.location.assign(`${path}?${catalogQuery(0, sort, event.target.checked)}`);
+              }}
+            />
+            Hide tags used by fewer than 2 models
+          </label>
+        </div>
+      )}
       {error && (
         <p className="panel error" role="alert">
           {error}
@@ -680,9 +745,11 @@ function CatalogPage({ kind }: { kind: "tag" | "category" }) {
         <>
           {entries.length === 0 && (
             <p className="panel empty">
-              {page === 0
-                ? `Create a ${kind} here before assigning it to a model.`
-                : `No ${plural} on this page.`}
+              {page > 0
+                ? `No ${plural} on this page.`
+                : hideRare
+                  ? "No tags are used by at least 2 models. Turn off the filter to show all tags."
+                  : `Create a ${kind} here before assigning it to a model.`}
             </p>
           )}
           <ul className="model-list">
@@ -761,7 +828,7 @@ function CatalogPage({ kind }: { kind: "tag" | "category" }) {
           <Pagination
             page={page}
             hasMore={data.has_more}
-            pageUrl={(index) => `${path}?page=${index}`}
+            pageUrl={(index) => `${path}?${catalogQuery(index)}`}
           />
         </>
       )}
