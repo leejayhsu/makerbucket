@@ -1,5 +1,6 @@
 mod config;
 mod library;
+mod name_sort;
 
 use axum::{
     Json, Router,
@@ -34,7 +35,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .filename(config.database)
                 .create_if_missing(true)
                 .foreign_keys(true)
-                .journal_mode(SqliteJournalMode::Wal),
+                .journal_mode(SqliteJournalMode::Wal)
+                .collation("NATURAL_NAME", name_sort::compare),
         )
         .await?;
     sqlx::migrate!().run(&db).await?;

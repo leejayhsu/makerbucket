@@ -577,8 +577,8 @@ pub async fn list(
     let order = match query.sort {
         ModelSort::Newest => "m.created_at DESC, m.id DESC",
         ModelSort::Oldest => "m.created_at ASC, m.id ASC",
-        ModelSort::NameAsc => "m.title COLLATE NOCASE ASC, m.id ASC",
-        ModelSort::NameDesc => "m.title COLLATE NOCASE DESC, m.id DESC",
+        ModelSort::NameAsc => "m.title COLLATE NATURAL_NAME ASC, m.id ASC",
+        ModelSort::NameDesc => "m.title COLLATE NATURAL_NAME DESC, m.id DESC",
     };
     let statement = format!(
         "SELECT m.id, m.title, (SELECT COUNT(*) FROM files WHERE model_id = m.id) AS file_count,
