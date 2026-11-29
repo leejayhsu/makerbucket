@@ -55,20 +55,42 @@
     font-size: 1.1rem;
     margin-block-end: 0.15rem;
   }
-  .search,
+  .library-toolbar,
+  .header-search form,
+  .filter-actions,
+  .filter-checkbox,
   .part-actions,
   .pagination {
     display: flex;
     gap: 0.65rem;
     align-items: center;
   }
-  .search {
+  .library-toolbar {
     margin-block-end: 0.85rem;
     flex-wrap: wrap;
   }
-  .search > :first-child {
+  .library-popover-positioner {
+    z-index: 9;
+  }
+  .library-filters,
+  .header-search {
+    width: min(23rem, var(--available-width));
+  }
+  .header-search form > :first-child {
     flex: 1 1 10rem;
     min-width: 0;
+  }
+  .library-filters {
+    max-height: var(--available-height);
+    overflow: auto;
+  }
+  .filter-checkbox input {
+    accent-color: #14665a;
+  }
+  .filter-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    margin-block-start: 0.25rem;
   }
   .text-link {
     color: #14665a;
@@ -145,6 +167,13 @@
   .tag-filter {
     margin-block-end: 0.85rem;
     overflow-wrap: anywhere;
+  }
+  .library-filter-summary {
+    padding: 0;
+    margin-block-end: 0.85rem;
+  }
+  .library-filters .selected-tags {
+    padding: 0;
   }
   .metadata-panel .tag-list {
     padding: 0;

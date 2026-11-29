@@ -1,4 +1,5 @@
 import { Combobox } from "@base-ui/react/combobox";
+import { Popover } from "@base-ui/react/popover";
 import {
   Badge,
   Brand,
@@ -33,7 +34,7 @@ import { UploadFilePicker, uploadBody, type QueuedFile } from "./UploadFilePicke
 
 const Viewer = lazy(() => import("./Viewer"));
 const maxModelFiles = 32;
-const modelSearchId = "model-search";
+const maxTags = 20;
 
 type ModelFile = { id: number; name: string; size: number };
 type Category = { id: number; name: string };
@@ -74,9 +75,9 @@ function currentPage(params: URLSearchParams) {
   return Number.isSafeInteger(page) && page > 0 && page <= 0xffffffff ? page : 0;
 }
 
-function libraryUrl({
+function libraryParams({
   search = "",
-  tag = "",
+  tags = [] as string[],
   category = "",
   sort = "newest",
   favorites = false,
@@ -84,11 +85,16 @@ function libraryUrl({
 } = {}) {
   const params = new URLSearchParams();
   if (search) params.set("q", search);
-  if (tag) params.set("tag", tag);
+  for (const tag of tags) params.append("tag", tag);
   if (category) params.set("category", category);
   if (sort !== "newest") params.set("sort", sort);
   if (favorites) params.set("favorites", "true");
   if (page) params.set("page", String(page));
+  return params;
+}
+
+function libraryUrl(options?: Parameters<typeof libraryParams>[0]) {
+  const params = libraryParams(options);
   return params.size ? `/?${params}` : "/";
 }
 
@@ -216,7 +222,9 @@ function Upload() {
 
 function readLibraryFilters(params: URLSearchParams) {
   const search = params.get("q") ?? "";
-  const tag = params.get("tag") ?? "";
+  const tags = [...new Set(params.getAll("tag").map((tag) => tag.trim().toLowerCase()))].filter(
+    Boolean,
+  );
   const categoryParam = params.get("category") ?? "";
   const category =
     /^\d+$/.test(categoryParam) && Number.isSafeInteger(Number(categoryParam))
@@ -227,64 +235,156 @@ function readLibraryFilters(params: URLSearchParams) {
     ? (sortParam as keyof typeof sortOptions)
     : "newest";
   const favorites = params.get("favorites") === "true";
-  return { search, tag, category, sort, favorites };
+  return { search, tags, category, sort, favorites };
 }
 
-function LibraryPage({
+type LibraryFilters = ReturnType<typeof readLibraryFilters>;
+
+function HeaderSearch({ filters }: { filters: LibraryFilters }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <Popover.Root>
+      <Popover.Trigger
+        render={<Button variant="ghost" icon={MagnifyingGlassIcon} tooltip="Search models" />}
+      />
+      <Popover.Portal>
+        <Popover.Positioner className="library-popover-positioner" align="end" sideOffset={8}>
+          <Popover.Popup className="panel header-search" initialFocus={input} aria-label="Search">
+            <form
+              role="search"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const search = String(new FormData(event.currentTarget).get("q") ?? "").trim();
+                window.location.assign(libraryUrl({ ...filters, search }));
+              }}
+            >
+              <Input
+                ref={input}
+                aria-label="Search models"
+                name="q"
+                type="search"
+                defaultValue={filters.search}
+                maxLength={160}
+                placeholder="Search models, files, or labels"
+              />
+              <Button type="submit">Search</Button>
+            </form>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+function FilterForm({
   filters,
-  page,
+  activeCategory,
 }: {
-  filters: ReturnType<typeof readLibraryFilters>;
-  page: number;
+  filters: LibraryFilters;
+  activeCategory: Category | null;
 }) {
+  const [favorites, setFavorites] = useState(filters.favorites);
+  const [tags, setTags] = useState(filters.tags);
+  const [categoryOverride, setCategory] = useState<Category | null>();
+  const category = categoryOverride === undefined ? activeCategory : categoryOverride;
+
+  return (
+    <form
+      className="tag-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        window.location.assign(
+          libraryUrl({
+            ...filters,
+            favorites,
+            tags,
+            category: category ? String(category.id) : "",
+          }),
+        );
+      }}
+    >
+      <label className="filter-checkbox">
+        <input
+          type="checkbox"
+          checked={favorites}
+          onChange={(event) => setFavorites(event.target.checked)}
+        />
+        Favorites only
+      </label>
+      <CategoryPicker
+        id="filter-category"
+        label="Category"
+        category={category}
+        onChange={setCategory}
+        includeUncategorized
+      />
+      <TagPicker id="filter-tags" tags={tags} onChange={setTags} filtering />
+      <div className="filter-actions">
+        <Button
+          href={libraryUrl({ search: filters.search, sort: filters.sort })}
+          variant="ghost"
+          size="sm"
+        >
+          Clear filters
+        </Button>
+        <Button type="submit" variant="primary" size="sm">
+          Apply filters
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number }) {
   const [thumbnails] = useState(() => new ThumbnailQueue());
   useEffect(() => thumbnails.connect(), [thumbnails]);
 
-  const { search, tag, category, sort, favorites } = filters;
-  const searchInput = useRef<HTMLInputElement>(null);
-  const sortInput = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (window.location.hash === `#${modelSearchId}`) searchInput.current?.focus();
-  }, []);
+  const { search, tags, category, sort, favorites } = filters;
 
   const { data: activeCategory, error: categoryError } = useResource<Category>(
     category && category !== "0" ? `/api/categories/${category}` : null,
   );
-  const { data, error } = useResource<ModelPage>(
-    `/api/models?${new URLSearchParams({
-      q: search,
-      tag,
-      ...(category && { category }),
-      ...(favorites && { favorites: "true" }),
-      sort,
-      page: String(page),
-    })}`,
-  );
-  const isFiltered = Boolean(search || tag || category);
+  const query = libraryParams({ ...filters, page });
+  query.delete("tag");
+  if (tags.length) query.set("tags", tags.join(","));
+  const { data, error } = useResource<ModelPage>(`/api/models?${query}`);
+  const isFiltered = Boolean(search || tags.length || category);
+  const filterCount = tags.length + Number(Boolean(category)) + Number(favorites);
+  const selectedCategory = category
+    ? (activeCategory ?? {
+        id: Number(category),
+        name: category === "0" ? "Uncategorized" : categoryError ? "Unavailable" : "Loading…",
+      })
+    : null;
 
   return (
     <>
       <div className="page-heading">
-        <h1>{favorites ? "Favorites" : "Model library"}</h1>
-        {favorites && <p>Browse your household’s favorite models.</p>}
+        <h1>Model library</h1>
       </div>
       <div className="columns">
         <section aria-label="Models">
-          <form className="search" action="/">
-            <Input
-              ref={searchInput}
-              id={modelSearchId}
-              aria-label="Search models"
-              name="q"
-              type="search"
-              defaultValue={search}
-              maxLength={160}
-              placeholder="Search models, files, or labels"
-            />
-            {tag && <input type="hidden" name="tag" value={tag} />}
-            {category && <input type="hidden" name="category" value={category} />}
-            {favorites && <input type="hidden" name="favorites" value="true" />}
-            <input ref={sortInput} type="hidden" name="sort" value={sort} />
+          <div className="library-toolbar">
+            <Popover.Root>
+              <Popover.Trigger
+                render={
+                  <Button iconTrailing={ChevronDownIcon}>
+                    {filterCount ? `Filters (${filterCount})` : "Filters"}
+                  </Button>
+                }
+              />
+              <Popover.Portal>
+                <Popover.Positioner
+                  className="library-popover-positioner"
+                  align="start"
+                  sideOffset={8}
+                >
+                  <Popover.Popup className="panel library-filters" aria-label="Library filters">
+                    <FilterForm filters={filters} activeCategory={selectedCategory} />
+                  </Popover.Popup>
+                </Popover.Positioner>
+              </Popover.Portal>
+            </Popover.Root>
             <Dropdown>
               <Dropdown.Trigger>
                 <Button
@@ -299,10 +399,8 @@ function LibraryPage({
                 <Dropdown.RadioGroup
                   value={sort}
                   onValueChange={(value) => {
-                    const input = sortInput.current;
-                    if (!input || value === sort) return;
-                    input.value = value;
-                    input.form?.requestSubmit();
+                    if (value !== sort)
+                      window.location.assign(libraryUrl({ ...filters, sort: value }));
                   }}
                 >
                   {Object.entries(sortOptions).map(([value, label]) => (
@@ -313,33 +411,33 @@ function LibraryPage({
                 </Dropdown.RadioGroup>
               </Dropdown.Menu>
             </Dropdown>
-            <Button type="submit">Search</Button>
-            {search && (
+          </div>
+          {search && (
+            <p className="tag-filter">
+              Search: <strong>{search}</strong>{" "}
               <a className="text-link" href={libraryUrl({ ...filters, search: "" })}>
                 Clear search
               </a>
-            )}
-          </form>
-          {tag && (
-            <p className="tag-filter">
-              Tagged <strong>{tag}</strong>{" "}
-              <a className="text-link" href={libraryUrl({ ...filters, tag: "" })}>
-                Clear tag
-              </a>
             </p>
           )}
-          {category && (
-            <p className="tag-filter">
-              Category:{" "}
-              <strong>
-                {category === "0"
-                  ? "Uncategorized"
-                  : (activeCategory?.name ?? (categoryError ? "Unavailable" : "Loading…"))}
-              </strong>{" "}
-              <a className="text-link" href={libraryUrl({ ...filters, category: "" })}>
-                Clear category
-              </a>
-            </p>
+          {filterCount > 0 && (
+            <ul className="tag-list library-filter-summary" aria-label="Active filters">
+              {favorites && (
+                <li>
+                  <Badge>Favorites</Badge>
+                </li>
+              )}
+              {selectedCategory && (
+                <li>
+                  <Badge>{selectedCategory.name}</Badge>
+                </li>
+              )}
+              {tags.map((tag) => (
+                <li key={tag}>
+                  <Badge color="teal">{tag}</Badge>
+                </li>
+              ))}
+            </ul>
           )}
           {error && (
             <p className="panel error" role="alert">
@@ -409,7 +507,14 @@ function LibraryPage({
                             <Badge
                               color="teal"
                               className="tag-link"
-                              render={<a href={libraryUrl({ ...filters, tag: name })} />}
+                              render={
+                                <a
+                                  href={libraryUrl({
+                                    ...filters,
+                                    tags: [...new Set([...tags, name])],
+                                  })}
+                                />
+                              }
                             >
                               {name}
                             </Badge>
@@ -610,7 +715,7 @@ function CatalogPage({ kind }: { kind: "tag" | "category" }) {
                       render={
                         <a
                           href={libraryUrl(
-                            isTag ? { tag: entry.name } : { category: String(entry.id) },
+                            isTag ? { tags: [entry.name] } : { category: String(entry.id) },
                           )}
                         />
                       }
@@ -862,6 +967,37 @@ function TagEditor({
   onChange: () => void;
 }) {
   const [tags, setTags] = useState(initialTags);
+  return (
+    <>
+      {tags.map((tag) => (
+        <input key={tag} type="hidden" name="tags" value={tag} />
+      ))}
+      <TagPicker
+        id="model-tags"
+        tags={tags}
+        disabled={disabled}
+        onChange={(next) => {
+          setTags(next);
+          onChange();
+        }}
+      />
+    </>
+  );
+}
+
+function TagPicker({
+  id,
+  tags,
+  disabled = false,
+  filtering = false,
+  onChange,
+}: {
+  id: string;
+  tags: string[];
+  disabled?: boolean;
+  filtering?: boolean;
+  onChange: (tags: string[]) => void;
+}) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -875,21 +1011,19 @@ function TagEditor({
 
   return (
     <>
-      <label htmlFor="model-tags">Tags</label>
+      <label htmlFor={id}>Tags</label>
       {tags.length > 0 && (
-        <ul className="tag-list" aria-label="Model tags">
+        <ul className="tag-list selected-tags" aria-label="Selected tags">
           {tags.map((tag) => (
             <li key={tag}>
-              <input type="hidden" name="tags" value={tag} />
               <Badge color="teal" className="tag-badge">
                 {tag}
                 <Badge.Close
                   aria-label={`Remove ${tag}`}
                   disabled={disabled}
                   onClick={() => {
-                    setTags(tags.filter((name) => name !== tag));
+                    onChange(tags.filter((name) => name !== tag));
                     setError("");
-                    onChange();
                     input.current?.focus();
                   }}
                 />
@@ -907,12 +1041,11 @@ function TagEditor({
         disabled={disabled}
         onInputValueChange={setDraft}
         onValueChange={(next) => {
-          if (next.length > 20) {
-            setError("Use at most 20 tags per model.");
+          if (next.length > maxTags) {
+            setError(filtering ? "Filter by at most 20 tags." : "Use at most 20 tags per model.");
           } else {
-            setTags(next);
+            onChange(next);
             setError("");
-            onChange();
           }
           setDraft("");
         }}
@@ -920,9 +1053,9 @@ function TagEditor({
         <Combobox.Input
           render={<Input />}
           ref={input}
-          id="model-tags"
+          id={id}
           placeholder="Find an existing tag"
-          aria-describedby="tag-help"
+          aria-describedby={`${id}-help`}
         />
         <Combobox.Portal>
           <Combobox.Positioner className="tag-options-positioner" sideOffset={4}>
@@ -941,11 +1074,17 @@ function TagEditor({
           </Combobox.Positioner>
         </Combobox.Portal>
       </Combobox.Root>
-      <p className="field-help" id="tag-help">
-        Select up to 20 existing tags. Use Save details to apply your changes.{" "}
-        <a className="text-link" href="/tags">
-          Manage tags
-        </a>
+      <p className="field-help" id={`${id}-help`}>
+        {filtering ? (
+          "Models must have all selected tags."
+        ) : (
+          <>
+            Select up to 20 existing tags. Use Save details to apply your changes.{" "}
+            <a className="text-link" href="/tags">
+              Manage tags
+            </a>
+          </>
+        )}
       </p>
       {error && (
         <p className="error" role="alert">
@@ -968,22 +1107,74 @@ function CategoryEditor({
   suggestion?: boolean;
 }) {
   const [category, setCategory] = useState(initialCategory);
+  const fieldId = suggestion ? "suggested-category" : "model-category";
+  return (
+    <>
+      <input type="hidden" name="category_id" value={category?.id ?? ""} />
+      <CategoryPicker
+        id={fieldId}
+        label={suggestion ? "Suggested category" : "Category"}
+        category={category}
+        disabled={disabled}
+        helpId={`${fieldId}-help`}
+        onChange={(next) => {
+          setCategory(next);
+          onChange(next);
+        }}
+      />
+      <p className="field-help" id={`${fieldId}-help`}>
+        {suggestion ? (
+          category ? (
+            "Applying will assign this category."
+          ) : (
+            "No change to the current category."
+          )
+        ) : (
+          <>
+            Choose one category and save your changes.{" "}
+            <a className="text-link" href="/categories">
+              Manage categories
+            </a>
+          </>
+        )}
+      </p>
+    </>
+  );
+}
+
+function CategoryPicker({
+  id,
+  label,
+  category,
+  disabled = false,
+  includeUncategorized = false,
+  helpId,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  category: Category | null;
+  disabled?: boolean;
+  includeUncategorized?: boolean;
+  helpId?: string;
+  onChange: (category: Category | null) => void;
+}) {
   const [draft, setDraft] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const search = draft.trim();
   const { data, error } = useResource<CategoryPage>(
     [...search].length <= 80 ? `/api/categories?${new URLSearchParams({ q: search })}` : null,
   );
-  const options = (data?.categories ?? []).filter(
+  const categories: Category[] = data?.categories ?? [];
+  const options = (
+    includeUncategorized ? [{ id: 0, name: "Uncategorized" }, ...categories] : categories
+  ).filter(
     (option) =>
       option.id !== category?.id && option.name.toLowerCase().includes(search.toLowerCase()),
   );
-  const fieldId = suggestion ? "suggested-category" : "model-category";
-
   return (
     <>
-      <label htmlFor={fieldId}>{suggestion ? "Suggested category" : "Category"}</label>
-      <input type="hidden" name="category_id" value={category?.id ?? ""} />
+      <label htmlFor={id}>{label}</label>
       {category && (
         <div>
           <Badge className="tag-badge">
@@ -992,7 +1183,6 @@ function CategoryEditor({
               aria-label={`Remove category ${category.name}`}
               disabled={disabled}
               onClick={() => {
-                setCategory(null);
                 onChange(null);
                 input.current?.focus();
               }}
@@ -1010,7 +1200,6 @@ function CategoryEditor({
         onInputValueChange={setDraft}
         onValueChange={(option: Category | null) => {
           if (!option) return;
-          setCategory(option);
           setDraft("");
           onChange(option);
         }}
@@ -1018,9 +1207,9 @@ function CategoryEditor({
         <Combobox.Input
           render={<Input />}
           ref={input}
-          id={fieldId}
+          id={id}
           placeholder={category ? "Find a different category" : "Find an existing category"}
-          aria-describedby={`${fieldId}-help`}
+          aria-describedby={helpId}
         />
         <Combobox.Portal>
           <Combobox.Positioner className="tag-options-positioner" sideOffset={4}>
@@ -1039,22 +1228,6 @@ function CategoryEditor({
           </Combobox.Positioner>
         </Combobox.Portal>
       </Combobox.Root>
-      <p className="field-help" id={`${fieldId}-help`}>
-        {suggestion ? (
-          category ? (
-            "Applying will assign this category."
-          ) : (
-            "No change to the current category."
-          )
-        ) : (
-          <>
-            Choose one category and save your changes.{" "}
-            <a className="text-link" href="/categories">
-              Manage categories
-            </a>
-          </>
-        )}
-      </p>
     </>
   );
 }
@@ -1707,19 +1880,12 @@ export function App() {
   const params = new URLSearchParams(window.location.search);
   const filters = readLibraryFilters(params);
   const isLibrary = !model && !catalog;
-  const libraryFilters = isLibrary ? filters : undefined;
   const navItems = [
     {
       label: "Library",
       icon: HomeIcon,
-      href: libraryUrl({ ...libraryFilters, favorites: false }),
-      current: isLibrary && !filters.favorites,
-    },
-    {
-      label: "Favorites",
-      icon: HeartIcon,
-      href: libraryUrl({ ...libraryFilters, favorites: true }),
-      current: isLibrary && filters.favorites,
+      href: "/",
+      current: isLibrary,
     },
     { label: "Tags", icon: TagIcon, href: "/tags", current: catalog === "tag" },
     { label: "Categories", icon: FolderIcon, href: "/categories", current: catalog === "category" },
@@ -1750,13 +1916,7 @@ export function App() {
           <Separator vertical variant="subtle" className="ms-2 self-stretch" />
         </Navbar>
         <Spacer />
-        <Navbar aria-label="Library tools">
-          <Navbar.Item
-            href={`${isLibrary ? "" : "/"}#${modelSearchId}`}
-            icon={MagnifyingGlassIcon}
-            aria-label="Search models"
-          />
-        </Navbar>
+        <HeaderSearch filters={isLibrary ? filters : readLibraryFilters(new URLSearchParams())} />
       </Header>
       <Sidebar
         id="mobile-navigation"

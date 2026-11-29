@@ -258,6 +258,8 @@ pub struct ListQuery {
     #[serde(default)]
     tag: String,
     #[serde(default)]
+    tags: String,
+    #[serde(default)]
     page: u32,
     category: Option<i64>,
     #[serde(default)]
@@ -569,11 +571,18 @@ pub async fn list(
             "Search is limited to 160 characters.",
         ));
     }
-    let tag = if query.tag.trim().is_empty() {
-        String::new()
-    } else {
-        normalize_tag(&query.tag)?
-    };
+    let mut tags: Vec<_> = query
+        .tags
+        .split(',')
+        .chain(std::iter::once(query.tag.as_str()))
+        .filter(|tag| !tag.trim().is_empty())
+        .map(normalize_tag)
+        .collect::<Result<_>>()?;
+    tags.sort_unstable();
+    tags.dedup();
+    if tags.len() > MAX_TAGS {
+        return Err(ApiError::bad_request("Filter by at most 20 tags."));
+    }
     let order = match query.sort {
         ModelSort::Newest => "m.created_at DESC, m.id DESC",
         ModelSort::Oldest => "m.created_at ASC, m.id ASC",
@@ -606,16 +615,18 @@ pub async fn list(
              ) OR EXISTS (
                  SELECT 1 FROM model_tags t WHERE t.model_id = m.id AND instr(t.tag, ?2) > 0
              )
-          ) AND (?3 = '' OR EXISTS (
-              SELECT 1 FROM model_tags t WHERE t.model_id = m.id AND t.tag = ?3
-           )) AND (?4 IS NULL OR m.category_id = ?4 OR (?4 = 0 AND m.category_id IS NULL))
+           ) AND NOT EXISTS (
+               SELECT 1 FROM json_each(?3) selected WHERE NOT EXISTS (
+                   SELECT 1 FROM model_tags t WHERE t.model_id = m.id AND t.tag = selected.value
+               )
+           ) AND (?4 IS NULL OR m.category_id = ?4 OR (?4 = 0 AND m.category_id IS NULL))
            AND (NOT ?5 OR m.favorite = 1)
          ORDER BY {order} LIMIT ?6 OFFSET ?7"
     );
     let mut models = sqlx::query_as(&statement)
         .bind(search)
         .bind(search.to_lowercase())
-        .bind(tag)
+        .bind(sqlx::types::Json(tags))
         .bind(query.category)
         .bind(query.favorites)
         .bind(PAGE_SIZE + 1)

@@ -8,7 +8,7 @@ Name sorting compares digits by numeric value: `Part 2` comes before `Part 10` i
 
 On a model page, use **Download all as ZIP** to save all parts and attachments together with their original bytes. The archive uses a flat file list and adds numbers before the extension when names would collide. Individual downloads are still available.
 
-Select the heart on a model page to add or remove a favorite. A filled heart means the model is a favorite. Favorites are shared by everyone in the household. Open **Favorites** in the model library to see only those models. You can bookmark the filtered page, including its search, tag, category, and sort settings.
+Select the heart on a model page to add or remove a shared favorite. In the model library, open **Filters** to show only favorites, choose a category, or select tags. Models must have all selected tags. Open search with the magnifying glass in the header. You can bookmark the library with its search, filters, and sort settings.
 
 Use the trash can next to a part or attachment to remove it from a model. Each model must keep at least one 3D file. To remove an entire model, use the trash can at the bottom right of **Model details**. This permanently deletes its parts and attachments and leaves shared tags and categories available for other models.
 
