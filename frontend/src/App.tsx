@@ -373,6 +373,7 @@ function FilterForm({
 }
 
 type FavoriteResult = { confirmed: number; total: number };
+type BulkEdit = "category" | "tags";
 
 function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number }) {
   const [thumbnails] = useState(() => new ThumbnailQueue());
@@ -380,7 +381,7 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
   useEffect(() => thumbnails.connect(), [thumbnails]);
   const { data: organization } = useResource<{ enabled: boolean }>("/api/organization");
   const [selection, setSelection] = useState<Set<string> | "batch" | null>(null);
-  const [assigningCategory, setAssigningCategory] = useState(false);
+  const [bulkEdit, setBulkEdit] = useState<BulkEdit | null>(null);
   const [savingFavorites, setSavingFavorites] = useState(false);
   const [favoriteResult, setFavoriteResult] = useState<FavoriteResult>();
   const [version, setVersion] = useState(0);
@@ -555,9 +556,9 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
               savingFavorites={savingFavorites}
               favoriteResult={favoriteResult}
               onFavorite={() => void addToFavorites()}
-              assigningCategory={assigningCategory}
-              onAssigningCategory={setAssigningCategory}
-              onCategorySaved={() => {
+              bulkEdit={bulkEdit}
+              onBulkEdit={setBulkEdit}
+              onBulkEditSaved={() => {
                 setSelection(new Set());
                 setFavoriteResult(undefined);
                 setVersion((current) => current + 1);
@@ -602,7 +603,7 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
                           aria-label={`Select ${model.title}`}
                           checked={selection.has(model.id)}
                           disabled={
-                            assigningCategory ||
+                            bulkEdit !== null ||
                             savingFavorites ||
                             (!selection.has(model.id) && selectedModels.length >= maxModelSelection)
                           }
@@ -976,17 +977,19 @@ function CatalogPage({ kind }: { kind: "tag" | "category" }) {
   );
 }
 
-function MergeTagPicker({
+function ExistingTagPicker({
   id,
   label,
   excluded,
   disabled,
+  helpId,
   onPick,
 }: {
   id: string;
   label: string;
   excluded: TagReference[];
   disabled: boolean;
+  helpId?: string;
   onPick: (tag: TagReference) => void;
 }) {
   const [draft, setDraft] = useState("");
@@ -1018,7 +1021,12 @@ function MergeTagPicker({
           }
         }}
       >
-        <Combobox.Input id={id} render={<Input />} placeholder="Find an existing tag" />
+        <Combobox.Input
+          id={id}
+          render={<Input />}
+          placeholder="Find an existing tag"
+          aria-describedby={helpId}
+        />
         <Combobox.Portal>
           <Combobox.Positioner className="tag-options-positioner" sideOffset={4}>
             <Combobox.Popup className="panel tag-options">
@@ -1116,7 +1124,7 @@ function TagMerge({
               Keeping: <strong>{destination.tag}</strong>
             </p>
           )}
-          <MergeTagPicker
+          <ExistingTagPicker
             id="merge-destination"
             label={destination ? "Replace the destination tag" : "Destination tag to keep"}
             excluded={destination ? [...sources, destination] : sources}
@@ -1140,7 +1148,7 @@ function TagMerge({
               ))}
             </ul>
           )}
-          <MergeTagPicker
+          <ExistingTagPicker
             id="merge-source"
             label="Source tags to replace"
             excluded={destination ? [...sources, destination] : sources}
@@ -1508,15 +1516,108 @@ function BulkCategoryAssignment({
   );
 }
 
+function BulkTagAddition({
+  models,
+  onCancel,
+  onSaved,
+}: {
+  models: OrganizationTarget[];
+  onCancel: () => void;
+  onSaved: (message: string) => void;
+}) {
+  const [tags, setTags] = useState<TagReference[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function apply() {
+    if (!tags.length || saving || !models.length) return;
+    setSaving(true);
+    setError("");
+    try {
+      const { changed } = await request<{ changed: number }>("/api/models/tags", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model_ids: models.map(({ id }) => id), tags }),
+      });
+      onSaved(
+        changed
+          ? `Added tags to ${changed} of ${models.length} selected models.`
+          : "All selected models already have the chosen tags.",
+      );
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not add tags.");
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="tag-form">
+      <p id="bulk-tags-help">
+        Choose up to 20 existing tags for {models.length} selected{" "}
+        {models.length === 1 ? "model" : "models"}. Current tags are kept.
+      </p>
+      <ExistingTagPicker
+        id="bulk-tags"
+        label="Tags to add"
+        helpId="bulk-tags-help"
+        excluded={tags}
+        disabled={saving || tags.length >= maxTags}
+        onPick={(tag) => {
+          setTags([...tags, tag]);
+          setError("");
+        }}
+      />
+      {tags.length > 0 && (
+        <ul className="tag-list selected-tags" aria-label="Tags to add">
+          {tags.map(({ id, tag }) => (
+            <li key={id}>
+              <Badge color="teal" className="tag-badge">
+                {tag}
+                <Badge.Close
+                  aria-label={`Remove ${tag} from this edit`}
+                  disabled={saving}
+                  onClick={() => {
+                    setTags(tags.filter((entry) => entry.id !== id));
+                    setError("");
+                  }}
+                />
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="part-actions">
+        <Button
+          type="button"
+          variant="primary"
+          disabled={!tags.length || saving}
+          loading={saving}
+          onClick={apply}
+        >
+          Apply tags
+        </Button>
+        <Button type="button" disabled={saving} onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function BulkModelActions({
   models,
   canOrganize,
   savingFavorites,
   favoriteResult,
   onFavorite,
-  assigningCategory,
-  onAssigningCategory,
-  onCategorySaved,
+  bulkEdit,
+  onBulkEdit,
+  onBulkEditSaved,
   onStart,
   onSave,
   onClose,
@@ -1526,15 +1627,15 @@ function BulkModelActions({
   savingFavorites: boolean;
   favoriteResult: FavoriteResult | undefined;
   onFavorite: () => void;
-  assigningCategory: boolean;
-  onAssigningCategory: (open: boolean) => void;
-  onCategorySaved: () => void;
+  bulkEdit: BulkEdit | null;
+  onBulkEdit: (edit: BulkEdit | null) => void;
+  onBulkEditSaved: () => void;
   onStart: () => void;
   onSave: () => void;
   onClose: () => void;
 }) {
   const [entries, setEntries] = useState<OrganizationEntry[]>([]);
-  const [categoryResult, setCategoryResult] = useState("");
+  const [editResult, setEditResult] = useState("");
   const [reviewing, setReviewing] = useState<string>();
   const [running, setRunning] = useState(false);
   const runController = useRef<AbortController | null>(null);
@@ -1543,13 +1644,19 @@ function BulkModelActions({
   const selecting = entries.length === 0;
   const favoriteFailures = favoriteResult ? favoriteResult.total - favoriteResult.confirmed : 0;
   useEffect(() => () => runController.current?.abort(), []);
-  useEffect(() => batchHeading.current?.focus(), [selecting, assigningCategory]);
+  useEffect(() => batchHeading.current?.focus(), [selecting, bulkEdit]);
   useEffect(() => {
     if (reviewing) reviewHeading.current?.focus();
   }, [reviewing]);
 
   function updateEntry(next: OrganizationEntry) {
     setEntries((current) => current.map((entry) => (entry.id === next.id ? next : entry)));
+  }
+
+  function finishEdit(message: string) {
+    setEditResult(message);
+    onBulkEditSaved();
+    onBulkEdit(null);
   }
 
   async function run(targets: OrganizationTarget[]) {
@@ -1608,26 +1715,26 @@ function BulkModelActions({
   return (
     <section
       className="panel bulk-model-actions"
-      data-selecting={selecting && !assigningCategory}
+      data-selecting={selecting && bulkEdit === null}
       aria-labelledby="bulk-model-heading"
     >
       <h2 id="bulk-model-heading" ref={batchHeading} tabIndex={-1}>
-        {assigningCategory
+        {bulkEdit === "category"
           ? "Assign category"
-          : selecting
-            ? "Select models on this page"
-            : "Organize models with AI"}
+          : bulkEdit === "tags"
+            ? "Add tags"
+            : selecting
+              ? "Select models on this page"
+              : "Organize models with AI"}
       </h2>
-      {assigningCategory ? (
+      {bulkEdit === "category" ? (
         <BulkCategoryAssignment
           models={models}
-          onCancel={() => onAssigningCategory(false)}
-          onSaved={(message) => {
-            setCategoryResult(message);
-            onCategorySaved();
-            onAssigningCategory(false);
-          }}
+          onCancel={() => onBulkEdit(null)}
+          onSaved={finishEdit}
         />
+      ) : bulkEdit === "tags" ? (
+        <BulkTagAddition models={models} onCancel={() => onBulkEdit(null)} onSaved={finishEdit} />
       ) : selecting ? (
         <>
           <p role="status">
@@ -1643,7 +1750,7 @@ function BulkModelActions({
               aria-label="Add to Favorites"
               disabled={savingFavorites || !models.length}
               onClick={() => {
-                setCategoryResult("");
+                setEditResult("");
                 onFavorite();
               }}
             />
@@ -1651,11 +1758,21 @@ function BulkModelActions({
               type="button"
               disabled={savingFavorites || !models.length}
               onClick={() => {
-                setCategoryResult("");
-                onAssigningCategory(true);
+                setEditResult("");
+                onBulkEdit("category");
               }}
             >
               Assign category
+            </Button>
+            <Button
+              type="button"
+              disabled={savingFavorites || !models.length}
+              onClick={() => {
+                setEditResult("");
+                onBulkEdit("tags");
+              }}
+            >
+              Add tags
             </Button>
             {canOrganize && (
               <Button
@@ -1776,8 +1893,8 @@ function BulkModelActions({
           )}
         </>
       )}
-      <div className={selecting && categoryResult ? undefined : "sr-only"} role="status">
-        {selecting && categoryResult}
+      <div className={selecting && editResult ? undefined : "sr-only"} role="status">
+        {selecting && editResult}
       </div>
     </section>
   );

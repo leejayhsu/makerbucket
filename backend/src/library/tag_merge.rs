@@ -1,20 +1,12 @@
-use super::{ApiError, Result, SharedState, require_same_origin};
+use super::{
+    ApiError, Result, SharedState, TagReference, require_existing_tags, require_same_origin,
+};
 use axum::{Json, extract::State, http::HeaderMap, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use sqlx::{SqliteConnection, types::Json as SqlJson};
 use std::collections::HashSet;
 
 const MAX_SOURCES: usize = 24;
-const TAGS_CHANGED: ApiError = ApiError(
-    StatusCode::CONFLICT,
-    "A selected tag was renamed or deleted. Choose the tags again.",
-);
-
-#[derive(Deserialize, Serialize)]
-struct TagReference {
-    id: i64,
-    tag: String,
-}
 
 #[derive(Deserialize)]
 pub struct Selection {
@@ -49,18 +41,7 @@ impl Selection {
             ));
         }
 
-        // IDs identify catalog entries even if a deleted name is reused. Exact stored
-        // names make a rename invalidate the selection the user saw.
-        let matched: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM json_each(?) AS wanted
-             JOIN tags t ON t.id = wanted.value ->> 'id' AND t.name = wanted.value ->> 'tag'",
-        )
-        .bind(SqlJson(&tags))
-        .fetch_one(&mut *db)
-        .await?;
-        if matched != tags.len() as i64 {
-            return Err(TAGS_CHANGED);
-        }
+        require_existing_tags(&tags, db).await?;
 
         let names: Vec<_> = tags.iter().map(|entry| &entry.tag).collect();
         let model_count = sqlx::query_scalar(

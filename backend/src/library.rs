@@ -744,23 +744,44 @@ pub struct CategoryAssignment {
 }
 
 #[derive(Serialize)]
-pub struct CategoryAssignmentResult {
+pub struct BulkModelEditResult {
     changed: u64,
 }
 
-pub async fn assign_category(
-    State(state): SharedState,
-    headers: HeaderMap,
-    Json(assignment): Json<CategoryAssignment>,
-) -> Result<Json<CategoryAssignmentResult>> {
-    require_same_origin(&headers)?;
-    let ids = &assignment.model_ids;
+fn validate_model_selection(ids: &[String]) -> Result<()> {
     if ids.is_empty() || ids.len() > MAX_MODEL_SELECTION {
         return Err(ApiError::bad_request("Choose 1–8 models."));
     }
     if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
         return Err(ApiError::bad_request("Choose distinct models."));
     }
+    Ok(())
+}
+
+async fn require_selected_models(ids: &[String], db: &mut SqliteConnection) -> Result<()> {
+    let found: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM models WHERE id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(SqlJson(ids))
+    .fetch_one(db)
+    .await?;
+    if found != ids.len() as i64 {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "A selected model no longer exists. Reload the library and select models again.",
+        ));
+    }
+    Ok(())
+}
+
+pub async fn assign_category(
+    State(state): SharedState,
+    headers: HeaderMap,
+    Json(assignment): Json<CategoryAssignment>,
+) -> Result<Json<BulkModelEditResult>> {
+    require_same_origin(&headers)?;
+    let ids = &assignment.model_ids;
+    validate_model_selection(ids)?;
 
     let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let category_exists: bool =
@@ -773,18 +794,7 @@ pub async fn assign_category(
             "The selected category no longer exists. Choose an existing category.",
         ));
     }
-    let found: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM models WHERE id IN (SELECT value FROM json_each(?))",
-    )
-    .bind(SqlJson(ids))
-    .fetch_one(&mut *transaction)
-    .await?;
-    if found != ids.len() as i64 {
-        return Err(ApiError(
-            StatusCode::NOT_FOUND,
-            "A selected model no longer exists. Reload the library and select models again.",
-        ));
-    }
+    require_selected_models(ids, &mut transaction).await?;
 
     let changed = sqlx::query(
         "UPDATE models SET category_id = ?1, revision = revision + 1
@@ -796,7 +806,100 @@ pub async fn assign_category(
     .await?
     .rows_affected();
     transaction.commit().await?;
-    Ok(Json(CategoryAssignmentResult { changed }))
+    Ok(Json(BulkModelEditResult { changed }))
+}
+
+#[derive(Deserialize, Serialize)]
+struct TagReference {
+    id: i64,
+    tag: String,
+}
+
+async fn require_existing_tags(tags: &[&TagReference], db: &mut SqliteConnection) -> Result<()> {
+    // Match the ID and name so renames and reuse of a deleted name invalidate the selection.
+    let matched: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM json_each(?) AS wanted
+         JOIN tags t ON t.id = wanted.value ->> 'id' AND t.name = wanted.value ->> 'tag'",
+    )
+    .bind(SqlJson(tags))
+    .fetch_one(db)
+    .await?;
+    if matched != tags.len() as i64 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "A selected tag was renamed or deleted. Choose the tags again.",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct BulkTagAddition {
+    model_ids: Vec<String>,
+    tags: Vec<TagReference>,
+}
+
+pub async fn add_tags(
+    State(state): SharedState,
+    headers: HeaderMap,
+    Json(addition): Json<BulkTagAddition>,
+) -> Result<Json<BulkModelEditResult>> {
+    require_same_origin(&headers)?;
+    let ids = &addition.model_ids;
+    validate_model_selection(ids)?;
+    if addition.tags.is_empty() || addition.tags.len() > MAX_TAGS {
+        return Err(ApiError::bad_request("Choose 1–20 tags."));
+    }
+
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    require_selected_models(ids, &mut transaction).await?;
+    let tags: Vec<_> = addition.tags.iter().collect();
+    require_existing_tags(&tags, &mut transaction).await?;
+
+    let names: Vec<_> = tags.iter().map(|entry| &entry.tag).collect();
+    let exceeds_limit: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM json_each(?1) AS model
+             WHERE (
+                 SELECT COUNT(*) FROM (
+                     SELECT tag FROM model_tags WHERE model_id = model.value
+                     UNION SELECT value FROM json_each(?2)
+                 )
+             ) > ?3
+         )",
+    )
+    .bind(SqlJson(ids))
+    .bind(SqlJson(&names))
+    .bind(MAX_TAGS as i64)
+    .fetch_one(&mut *transaction)
+    .await?;
+    if exceeds_limit {
+        return Err(ApiError::bad_request(
+            "Adding these tags would exceed 20 tags on at least one selected model. No tags were added.",
+        ));
+    }
+
+    let changed_ids: Vec<String> = sqlx::query_scalar(
+        "INSERT INTO model_tags (model_id, tag)
+         SELECT model.value, tag.value FROM json_each(?) AS model, json_each(?) AS tag
+         WHERE true
+         ON CONFLICT (model_id, tag) DO NOTHING
+         RETURNING model_id",
+    )
+    .bind(SqlJson(ids))
+    .bind(SqlJson(&names))
+    .fetch_all(&mut *transaction)
+    .await?;
+    let changed = sqlx::query(
+        "UPDATE models SET revision = revision + 1
+         WHERE id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(SqlJson(&changed_ids))
+    .execute(&mut *transaction)
+    .await?
+    .rows_affected();
+    transaction.commit().await?;
+    Ok(Json(BulkModelEditResult { changed }))
 }
 
 #[derive(Deserialize)]

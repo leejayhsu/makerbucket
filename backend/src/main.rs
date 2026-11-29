@@ -64,6 +64,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(library::assign_category).layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
+            "/models/tags",
+            post(library::add_tags).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
             "/models/{id}",
             get(library::detail)
                 .patch(library::update_metadata)
