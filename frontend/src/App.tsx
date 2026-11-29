@@ -380,6 +380,7 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
   useEffect(() => thumbnails.connect(), [thumbnails]);
   const { data: organization } = useResource<{ enabled: boolean }>("/api/organization");
   const [selection, setSelection] = useState<Set<string> | "batch" | null>(null);
+  const [assigningCategory, setAssigningCategory] = useState(false);
   const [savingFavorites, setSavingFavorites] = useState(false);
   const [favoriteResult, setFavoriteResult] = useState<FavoriteResult>();
   const [version, setVersion] = useState(0);
@@ -554,6 +555,13 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
               savingFavorites={savingFavorites}
               favoriteResult={favoriteResult}
               onFavorite={() => void addToFavorites()}
+              assigningCategory={assigningCategory}
+              onAssigningCategory={setAssigningCategory}
+              onCategorySaved={() => {
+                setSelection(new Set());
+                setFavoriteResult(undefined);
+                setVersion((current) => current + 1);
+              }}
               onStart={() => setSelection("batch")}
               onSave={() => setVersion((current) => current + 1)}
               onClose={() => {
@@ -594,6 +602,7 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
                           aria-label={`Select ${model.title}`}
                           checked={selection.has(model.id)}
                           disabled={
+                            assigningCategory ||
                             savingFavorites ||
                             (!selection.has(model.id) && selectedModels.length >= maxModelSelection)
                           }
@@ -1428,12 +1437,86 @@ type OrganizationEntry = OrganizationTarget &
     | { state: "failed"; message: string }
   );
 
+function BulkCategoryAssignment({
+  models,
+  onCancel,
+  onSaved,
+}: {
+  models: OrganizationTarget[];
+  onCancel: () => void;
+  onSaved: (message: string) => void;
+}) {
+  const [category, setCategory] = useState<Category | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function apply() {
+    if (!category || saving || !models.length) return;
+    setSaving(true);
+    setError("");
+    try {
+      const { changed } = await request<{ changed: number }>("/api/models/category", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ category_id: category.id, model_ids: models.map(({ id }) => id) }),
+      });
+      onSaved(
+        changed
+          ? `Assigned “${category.name}” to ${changed} of ${models.length} selected models.`
+          : `All selected models already have “${category.name}”.`,
+      );
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not assign the category.");
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="tag-form">
+      <p id="bulk-category-help">
+        Choose a category for {models.length} selected {models.length === 1 ? "model" : "models"}.
+        This replaces any existing category.
+      </p>
+      <CategoryPicker
+        id="bulk-category"
+        label="Category"
+        helpId="bulk-category-help"
+        category={category}
+        disabled={saving}
+        onChange={setCategory}
+      />
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="part-actions">
+        <Button
+          type="button"
+          variant="primary"
+          disabled={!category || saving}
+          loading={saving}
+          onClick={apply}
+        >
+          Apply category
+        </Button>
+        <Button type="button" disabled={saving} onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function BulkModelActions({
   models,
   canOrganize,
   savingFavorites,
   favoriteResult,
   onFavorite,
+  assigningCategory,
+  onAssigningCategory,
+  onCategorySaved,
   onStart,
   onSave,
   onClose,
@@ -1443,11 +1526,15 @@ function BulkModelActions({
   savingFavorites: boolean;
   favoriteResult: FavoriteResult | undefined;
   onFavorite: () => void;
+  assigningCategory: boolean;
+  onAssigningCategory: (open: boolean) => void;
+  onCategorySaved: () => void;
   onStart: () => void;
   onSave: () => void;
   onClose: () => void;
 }) {
   const [entries, setEntries] = useState<OrganizationEntry[]>([]);
+  const [categoryResult, setCategoryResult] = useState("");
   const [reviewing, setReviewing] = useState<string>();
   const [running, setRunning] = useState(false);
   const runController = useRef<AbortController | null>(null);
@@ -1456,7 +1543,7 @@ function BulkModelActions({
   const selecting = entries.length === 0;
   const favoriteFailures = favoriteResult ? favoriteResult.total - favoriteResult.confirmed : 0;
   useEffect(() => () => runController.current?.abort(), []);
-  useEffect(() => batchHeading.current?.focus(), [selecting]);
+  useEffect(() => batchHeading.current?.focus(), [selecting, assigningCategory]);
   useEffect(() => {
     if (reviewing) reviewHeading.current?.focus();
   }, [reviewing]);
@@ -1521,13 +1608,27 @@ function BulkModelActions({
   return (
     <section
       className="panel bulk-model-actions"
-      data-selecting={selecting}
+      data-selecting={selecting && !assigningCategory}
       aria-labelledby="bulk-model-heading"
     >
       <h2 id="bulk-model-heading" ref={batchHeading} tabIndex={-1}>
-        {selecting ? "Select models on this page" : "Organize models with AI"}
+        {assigningCategory
+          ? "Assign category"
+          : selecting
+            ? "Select models on this page"
+            : "Organize models with AI"}
       </h2>
-      {selecting ? (
+      {assigningCategory ? (
+        <BulkCategoryAssignment
+          models={models}
+          onCancel={() => onAssigningCategory(false)}
+          onSaved={(message) => {
+            setCategoryResult(message);
+            onCategorySaved();
+            onAssigningCategory(false);
+          }}
+        />
+      ) : selecting ? (
         <>
           <p role="status">
             {savingFavorites
@@ -1541,8 +1642,21 @@ function BulkModelActions({
               tooltip="Add to Favorites"
               aria-label="Add to Favorites"
               disabled={savingFavorites || !models.length}
-              onClick={onFavorite}
+              onClick={() => {
+                setCategoryResult("");
+                onFavorite();
+              }}
             />
+            <Button
+              type="button"
+              disabled={savingFavorites || !models.length}
+              onClick={() => {
+                setCategoryResult("");
+                onAssigningCategory(true);
+              }}
+            >
+              Assign category
+            </Button>
             {canOrganize && (
               <Button
                 type="button"
@@ -1662,6 +1776,9 @@ function BulkModelActions({
           )}
         </>
       )}
+      <div className={selecting && categoryResult ? undefined : "sr-only"} role="status">
+        {selecting && categoryResult}
+      </div>
     </section>
   );
 }

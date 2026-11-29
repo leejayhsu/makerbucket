@@ -15,8 +15,9 @@ use axum::{
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
-use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
+use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction, types::Json as SqlJson};
 use std::{
+    collections::HashSet,
     io::{self, ErrorKind},
     path::{Component, Path as FsPath, PathBuf},
     sync::Arc,
@@ -30,6 +31,7 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 
 const PAGE_SIZE: i64 = 24;
+const MAX_MODEL_SELECTION: usize = 8;
 const MAX_FILES: usize = 32;
 const MAX_FILE_BYTES: i64 = 128 * 1024 * 1024;
 // Match the attachment preview limit in frontend/src/previewLimits.ts.
@@ -733,6 +735,68 @@ pub async fn set_favorite(
         return Err(MODEL_NOT_FOUND);
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct CategoryAssignment {
+    model_ids: Vec<String>,
+    category_id: i64,
+}
+
+#[derive(Serialize)]
+pub struct CategoryAssignmentResult {
+    changed: u64,
+}
+
+pub async fn assign_category(
+    State(state): SharedState,
+    headers: HeaderMap,
+    Json(assignment): Json<CategoryAssignment>,
+) -> Result<Json<CategoryAssignmentResult>> {
+    require_same_origin(&headers)?;
+    let ids = &assignment.model_ids;
+    if ids.is_empty() || ids.len() > MAX_MODEL_SELECTION {
+        return Err(ApiError::bad_request("Choose 1–8 models."));
+    }
+    if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+        return Err(ApiError::bad_request("Choose distinct models."));
+    }
+
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let category_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM categories WHERE id = ?)")
+            .bind(assignment.category_id)
+            .fetch_one(&mut *transaction)
+            .await?;
+    if !category_exists {
+        return Err(ApiError::bad_request(
+            "The selected category no longer exists. Choose an existing category.",
+        ));
+    }
+    let found: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM models WHERE id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(SqlJson(ids))
+    .fetch_one(&mut *transaction)
+    .await?;
+    if found != ids.len() as i64 {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "A selected model no longer exists. Reload the library and select models again.",
+        ));
+    }
+
+    let changed = sqlx::query(
+        "UPDATE models SET category_id = ?1, revision = revision + 1
+         WHERE category_id IS NOT ?1 AND id IN (SELECT value FROM json_each(?2))",
+    )
+    .bind(assignment.category_id)
+    .bind(SqlJson(ids))
+    .execute(&mut *transaction)
+    .await?
+    .rows_affected();
+    transaction.commit().await?;
+    Ok(Json(CategoryAssignmentResult { changed }))
 }
 
 #[derive(Deserialize)]

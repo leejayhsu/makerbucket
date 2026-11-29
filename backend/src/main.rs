@@ -60,6 +60,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(library::list).post(library::upload.layer(upload_limit)),
         )
         .route(
+            "/models/category",
+            post(library::assign_category).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
             "/models/{id}",
             get(library::detail)
                 .patch(library::update_metadata)
