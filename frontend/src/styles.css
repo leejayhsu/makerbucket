@@ -252,17 +252,35 @@
   .upload-panel label span {
     font-weight: 400;
   }
-  input[type="file"] {
-    max-width: 100%;
+  .file-dropzone {
+    display: grid;
+    justify-items: center;
+    gap: 0.55rem;
+    padding: 1rem 0.65rem;
+    border: 1px dashed #9aaeb5;
+    border-radius: 0.6rem;
+    background: #f8fafb;
+    text-align: center;
+  }
+  .file-dropzone[data-dragging] {
+    border-color: #14665a;
+    background: #eef7f6;
+  }
+  .queued-files {
+    max-height: 12rem;
+    overflow: auto;
     font-size: 0.875rem;
   }
-  input::file-selector-button {
-    padding: 0.35rem 0.65rem;
-    margin-inline-end: 0.5rem;
-    border-radius: 0.4rem;
-    border: 1px solid #dce5e8;
-    background: #f4f7f8;
-    cursor: pointer;
+  .queued-files li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    border-bottom: 1px solid #dce5e8;
+    overflow-wrap: anywhere;
+  }
+  .queued-files button {
+    flex-shrink: 0;
   }
   .field-help {
     font-size: 0.8rem;
@@ -297,7 +315,7 @@
   .append-files form {
     margin-block-start: 0;
   }
-  .append-files [role] {
+  .append-files > [role] {
     margin-block-start: 0.5rem;
   }
   .attachment-preview {

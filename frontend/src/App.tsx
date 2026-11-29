@@ -24,6 +24,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "rea
 import { CardThumbnail } from "./CardThumbnail";
 import { previewByteLimit } from "./previewLimits";
 import { ThumbnailQueue } from "./thumbnailQueue";
+import { UploadFilePicker, uploadBody, type QueuedFile } from "./UploadFilePicker";
 
 const Viewer = lazy(() => import("./Viewer"));
 const maxModelFiles = 32;
@@ -148,39 +149,20 @@ function useResource<T>(url: string | null, version = 0) {
   return { data, error, setData };
 }
 
-function UploadFilePicker({ disabled, help }: { disabled: boolean; help: string }) {
-  return (
-    <>
-      <label htmlFor="files">3D files and attachments</label>
-      <input
-        id="files"
-        name="files"
-        type="file"
-        accept=".stl,.3mf,.step,.stp,.png,.jpg,.jpeg,.webp,.gif,.txt,.md"
-        aria-describedby="file-help"
-        multiple
-        required
-        disabled={disabled}
-      />
-      <p className="field-help" id="file-help">
-        {help} 128 MiB per file, 256 MiB per upload.
-      </p>
-    </>
-  );
-}
-
 function Upload() {
+  const [files, setFiles] = useState<QueuedFile[]>([]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (uploading || !files.length) return;
     setError("");
     setUploading(true);
     try {
       const model = await request<Model>("/api/models", {
         method: "POST",
-        body: new FormData(event.currentTarget),
+        body: uploadBody(event.currentTarget, files),
       });
       window.location.assign(`/models/${model.id}`);
     } catch (failure) {
@@ -205,14 +187,21 @@ function Upload() {
         />
         <UploadFilePicker
           disabled={uploading}
+          files={files}
+          maxFiles={maxModelFiles}
           help={`Include at least one 3D file. Attach PNG, JPEG, WebP, GIF, TXT, or Markdown files. Up to ${maxModelFiles} files.`}
+          onChange={(next) => {
+            setFiles(next);
+            setError("");
+          }}
+          onError={setError}
         />
         {error && (
           <p className="error" role="alert">
             {error}
           </p>
         )}
-        <Button type="submit" variant="primary" disabled={uploading}>
+        <Button type="submit" variant="primary" disabled={uploading || !files.length}>
           {uploading ? "Uploading…" : "Upload model"}
         </Button>
       </form>
@@ -1422,16 +1411,15 @@ function AppendFiles({
   onUploading: (uploading: boolean) => void;
   onSave: (files: ModelFile[]) => void;
 }) {
+  const [files, setFiles] = useState<QueuedFile[]>([]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const remaining = maxModelFiles - model.files.length;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled) return;
-    const form = event.currentTarget;
-    const body = new FormData(form);
-    const count = body.getAll("files").length;
+    const count = files.length;
+    if (disabled || !count) return;
     setError("");
     setMessage("");
     if (count > remaining) {
@@ -1441,12 +1429,12 @@ function AppendFiles({
 
     onUploading(true);
     try {
-      const { files } = await request<{ files: ModelFile[] }>(`/api/models/${model.id}/files`, {
+      const result = await request<{ files: ModelFile[] }>(`/api/models/${model.id}/files`, {
         method: "POST",
-        body,
+        body: uploadBody(event.currentTarget, files),
       });
-      form.reset();
-      onSave(files);
+      setFiles([]);
+      onSave(result.files);
       setMessage(count === 1 ? "1 file added." : `${count} files added.`);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not add files.");
@@ -1458,18 +1446,23 @@ function AppendFiles({
   return (
     <div className="append-files">
       {remaining > 0 ? (
-        <form
-          onSubmit={submit}
-          onChange={() => {
-            setError("");
-            setMessage("");
-          }}
-        >
+        <form onSubmit={submit}>
           <UploadFilePicker
             disabled={disabled}
+            files={files}
+            maxFiles={remaining}
             help={`Add up to ${remaining} more ${remaining === 1 ? "file" : "files"} to this model.`}
+            onChange={(next) => {
+              setFiles(next);
+              setError("");
+              setMessage("");
+            }}
+            onError={(message) => {
+              setError(message);
+              setMessage("");
+            }}
           />
-          <Button variant="primary" type="submit" disabled={disabled}>
+          <Button variant="primary" type="submit" disabled={disabled || !files.length}>
             {uploading ? "Adding files…" : "Add files"}
           </Button>
         </form>
