@@ -8,7 +8,7 @@ Goal: run a lightweight 3D-print model library on the existing homeserver. A fam
 | --- | --- |
 | HTTP | One stable Rust binary using Tokio, Axum, and Tower HTTP. Serve `/api` and the Vite production build from the same origin. Use Vite's development proxy for local UI work. |
 | Data | SQLx with SQLite and versioned migrations. Enable foreign keys, use WAL and a small connection pool, and keep the database and files under one persistent data directory. |
-| Library | One shared catalog. A model has a title, optional notes and category, zero or more tags, and one or more STL, 3MF, or STEP/STP files. Start with flat categories and use tags for cross-cutting groups. |
+| Library | One shared catalog. A model has a title, optional notes and category, zero or more tags, and one or more STL, 3MF, or STEP/STP files with optional picture and text attachments. Start with flat categories and use tags for cross-cutting groups. |
 | Originals | Store files on disk under generated keys. Retain their original names as metadata and stream uploads and downloads. |
 | Frontend | React 19+, TypeScript, Vite 8 with Rolldown, the official React plugin, Oxlint, Oxfmt, and Tailwind CSS 4.2+. Use `@fluxui-dev/react` and `FluxProvider` as described in the [Vite installation guide](https://fluxui.dev/react/docs/installation). |
 | 3D | Lazy-load Three.js and each format loader in the browser. Tessellate STEP in a disposable worker with Open CASCADE WebAssembly. Keep preview work off the server. |
@@ -16,7 +16,7 @@ Goal: run a lightweight 3D-print model library on the existing homeserver. A fam
 
 ## Implementation checklist
 
-The prototype gets a file from disk into the 3D viewer first. The next library priorities are model and file deletion, appending parts, and organizing the catalog with categories and tags.
+The prototype gets a file from disk into the 3D viewer first. The next library priorities are model and file deletion and appending parts.
 
 ### 1. Scaffold the app
 
@@ -35,7 +35,10 @@ The prototype gets a file from disk into the 3D viewer first. The next library p
 - [x] Verify that a failed multi-file upload leaves no partial catalog entry or staged files, and that concurrent uploads do not overwrite originals.
 - [x] Add model renaming and searchable notes. Verify migration of an existing library and that a stale edit cannot overwrite a newer save.
 - [ ] Append parts to existing models and delete files or models. Account for filesystem cleanup after interrupted writes and deletions.
-- [ ] Add categories and tags; let users manage them without AI and search or filter by them.
+- [x] Add manual model tags, tag search, and a browsable list of tags with exact library filtering.
+- [x] Manage the shared tag catalog and autocomplete existing tags when assigning them to a model.
+- [x] Add categories; let users manage them without AI and search or filter by them, including browsing uncategorized models.
+- [x] Sort the library by name or date added while preserving search and filters through pagination.
 
 ### 3. Add thumbnails and interactive previews
 

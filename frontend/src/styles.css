@@ -23,6 +23,12 @@
     border-bottom: 1px solid #dce5e8;
     padding-block: 1rem;
   }
+  .site-header .shell {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.5rem;
+  }
   .brand {
     display: inline-flex;
     align-items: center;
@@ -84,10 +90,17 @@
   }
   .search {
     margin-block-end: 0.85rem;
+    flex-wrap: wrap;
   }
   .search > :first-child {
-    flex: 1;
+    flex: 1 1 10rem;
     min-width: 0;
+  }
+  .sort-select {
+    border: 1px solid #dce5e8;
+    border-radius: 0.5rem;
+    background: white;
+    padding: 0.45rem 0.6rem;
   }
   .text-link {
     text-decoration: underline;
@@ -99,16 +112,103 @@
     display: grid;
     gap: 0.5rem;
   }
+  .model-card {
+    padding: 0;
+  }
   .model-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 1rem;
     overflow-wrap: anywhere;
+    padding: 1rem;
+    border-radius: inherit;
+  }
+  .model-card:hover {
+    border-color: #70a59d;
   }
   .model-row:hover {
-    border-color: #70a59d;
+    text-decoration: underline;
     background: #f8fcfb;
+  }
+  .tag-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    padding: 0 1rem 0.75rem;
+  }
+  .tag-list > li {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .tag-link,
+  .tag-badge {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .tag-link:hover {
+    text-decoration: underline;
+  }
+  .tag-filter {
+    margin-block-end: 0.85rem;
+    overflow-wrap: anywhere;
+  }
+  .metadata-panel .tag-list {
+    padding: 0;
+  }
+  .tag-form {
+    display: grid;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+  .tag-form.panel {
+    margin-block-end: 1rem;
+  }
+  .tag-form label {
+    font-weight: 650;
+    overflow-wrap: anywhere;
+  }
+  .tag-input-row,
+  .tag-admin-row,
+  .tag-admin-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .tag-input-row > :first-child {
+    flex: 1 1 10rem;
+    min-width: 0;
+  }
+  .tag-admin-row > form {
+    width: 100%;
+  }
+  .tag-admin-actions {
+    margin-inline-start: auto;
+  }
+  .tag-options-positioner {
+    z-index: 10;
+    width: var(--anchor-width);
+    max-width: var(--available-width);
+  }
+  .tag-options {
+    max-height: min(16rem, var(--available-height));
+    overflow: auto;
+    padding: 0.35rem;
+    box-shadow: 0 0.3rem 1rem #17232b1c;
+  }
+  .tag-option,
+  .tag-options [role="status"] {
+    padding: 0.4rem 0.6rem;
+    overflow-wrap: anywhere;
+  }
+  .tag-option {
+    border-radius: 0.4rem;
+    cursor: pointer;
+  }
+  .tag-option[data-highlighted] {
+    background: #eef7f6;
   }
   .empty {
     padding-block: 2rem;
@@ -176,6 +276,21 @@
   }
   .part-actions {
     margin-block-start: 0.45rem;
+  }
+  .attachment-preview {
+    overflow-wrap: anywhere;
+  }
+  .attachment-preview img {
+    max-width: 100%;
+    max-height: 36rem;
+    object-fit: contain;
+    margin-block-start: 0.75rem;
+  }
+  .text-preview {
+    margin-block-start: 0.75rem;
+    max-height: 24rem;
+    overflow: auto;
+    white-space: pre-wrap;
   }
   .viewer {
     overflow: hidden;

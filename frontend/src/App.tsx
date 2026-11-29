@@ -1,14 +1,81 @@
+import { Combobox } from "@base-ui/react/combobox";
 import { Badge, Button, Input, Textarea } from "@fluxui-dev/react";
-import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 
 const Viewer = lazy(() => import("./Viewer"));
 const previewByteLimit = 24 * 1024 * 1024;
 
-type Part = { id: number; name: string; size: number };
-type ModelMetadata = { id: string; title: string; notes: string; revision: number };
-type Model = ModelMetadata & { files: Part[] };
-type ModelSummary = { id: string; title: string; file_count: number };
+type ModelFile = { id: number; name: string; size: number };
+type Category = { id: number; name: string };
+type ModelMetadata = {
+  id: string;
+  title: string;
+  notes: string;
+  revision: number;
+  tags: string[];
+  category: Category | null;
+};
+type Model = ModelMetadata & { files: ModelFile[] };
+type ModelSummary = {
+  id: string;
+  title: string;
+  file_count: number;
+  tags: string[];
+  category: Category | null;
+};
 type ModelPage = { models: ModelSummary[]; has_more: boolean };
+type Tag = { id: number; tag: string; model_count: number };
+type TagPage = { tags: Tag[]; has_more: boolean };
+type CategoryPage = { categories: (Category & { model_count: number })[]; has_more: boolean };
+
+const sortOptions = {
+  newest: "Newest first",
+  oldest: "Oldest first",
+  "name-asc": "Name (A–Z)",
+  "name-desc": "Name (Z–A)",
+};
+
+function currentPage(params: URLSearchParams) {
+  const page = Number(params.get("page") ?? "0");
+  return Number.isSafeInteger(page) && page > 0 && page <= 0xffffffff ? page : 0;
+}
+
+function libraryUrl({ search = "", tag = "", category = "", sort = "newest", page = 0 } = {}) {
+  const params = new URLSearchParams();
+  if (search) params.set("q", search);
+  if (tag) params.set("tag", tag);
+  if (category) params.set("category", category);
+  if (sort !== "newest") params.set("sort", sort);
+  if (page) params.set("page", String(page));
+  return params.size ? `/?${params}` : "/";
+}
+
+function Pagination({
+  page,
+  hasMore,
+  pageUrl,
+}: {
+  page: number;
+  hasMore: boolean;
+  pageUrl: (page: number) => string;
+}) {
+  if (page === 0 && !hasMore) return null;
+  return (
+    <nav className="pagination" aria-label="Result pages">
+      {page > 0 && (
+        <a className="text-link" href={pageUrl(page - 1)}>
+          Previous
+        </a>
+      )}
+      <span>Page {page + 1}</span>
+      {hasMore && (
+        <a className="text-link" href={pageUrl(page + 1)}>
+          Next
+        </a>
+      )}
+    </nav>
+  );
+}
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, options);
@@ -18,21 +85,25 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   return response.json();
 }
 
-function useResource<T>(url: string) {
+function useResource<T>(url: string | null, version = 0) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (!url) return;
     const controller = new AbortController();
     request<T>(url, { signal: controller.signal })
       .then((value) => {
-        if (!controller.signal.aborted) setData(value);
+        if (!controller.signal.aborted) {
+          setError("");
+          setData(value);
+        }
       })
       .catch((failure: Error) => {
         if (!controller.signal.aborted) setError(failure.message);
       });
     return () => controller.abort();
-  }, [url]);
+  }, [url, version]);
 
   return { data, error, setData };
 }
@@ -60,7 +131,7 @@ function Upload() {
   return (
     <aside className="panel upload-panel">
       <h2>Add a model</h2>
-      <p>Upload STL, 3MF, or STEP files. Group several parts into a single model.</p>
+      <p>Group STL, 3MF, and STEP parts with pictures and notes in a single model.</p>
       <form onSubmit={submit}>
         <label htmlFor="title">
           Model name <span>(optional)</span>
@@ -68,19 +139,23 @@ function Upload() {
         <Input
           id="title"
           name="title"
-          placeholder="Defaults to the first filename"
+          placeholder="Defaults to the first 3D filename"
           maxLength={160}
         />
-        <label htmlFor="files">Model files</label>
+        <label htmlFor="files">3D files and attachments</label>
         <input
           id="files"
           name="files"
           type="file"
-          accept=".stl,.3mf,.step,.stp"
+          accept=".stl,.3mf,.step,.stp,.png,.jpg,.jpeg,.webp,.gif,.txt,.md"
+          aria-describedby="file-help"
           multiple
           required
         />
-        <p className="field-help">Up to 32 files, 128 MiB each, 256 MiB per upload.</p>
+        <p className="field-help" id="file-help">
+          Include at least one 3D file. Attach PNG, JPEG, WebP, GIF, TXT, or Markdown files. Up to
+          32 files, 128 MiB each, 256 MiB per upload.
+        </p>
         {error && (
           <p className="error" role="alert">
             {error}
@@ -97,19 +172,29 @@ function Upload() {
 function LibraryPage() {
   const params = new URLSearchParams(window.location.search);
   const search = params.get("q") ?? "";
-  const parsedPage = Number(params.get("page") ?? "0");
-  const page =
-    Number.isSafeInteger(parsedPage) && parsedPage > 0 && parsedPage <= 0xffffffff ? parsedPage : 0;
+  const tag = params.get("tag") ?? "";
+  const categoryParam = params.get("category") ?? "";
+  const category =
+    /^\d+$/.test(categoryParam) && Number.isSafeInteger(Number(categoryParam))
+      ? String(Number(categoryParam))
+      : "";
+  const sortParam = params.get("sort") ?? "";
+  const sort = Object.hasOwn(sortOptions, sortParam) ? sortParam : "newest";
+  const filters = { search, tag, category, sort };
+  const page = currentPage(params);
+  const { data: activeCategory, error: categoryError } = useResource<Category>(
+    category && category !== "0" ? `/api/categories/${category}` : null,
+  );
   const { data, error } = useResource<ModelPage>(
     `/api/models?${new URLSearchParams({
       q: search,
+      tag,
+      ...(category && { category }),
+      sort,
       page: String(page),
     })}`,
   );
-
-  function pageUrl(index: number) {
-    return `/?${new URLSearchParams({ q: search, page: String(index) })}`;
-  }
+  const isFiltered = Boolean(search || tag || category);
 
   return (
     <>
@@ -127,15 +212,51 @@ function LibraryPage() {
               type="search"
               defaultValue={search}
               maxLength={160}
-              placeholder="Search names, notes, or filenames"
+              placeholder="Search models, files, or labels"
             />
+            {tag && <input type="hidden" name="tag" value={tag} />}
+            {category && <input type="hidden" name="category" value={category} />}
+            <select
+              aria-label="Sort models"
+              className="sort-select"
+              name="sort"
+              defaultValue={sort}
+              onChange={(event) => event.currentTarget.form?.requestSubmit()}
+            >
+              {Object.entries(sortOptions).map(([value, label]) => (
+                <option value={value} key={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
             <Button type="submit">Search</Button>
             {search && (
-              <a className="text-link" href="/">
-                Clear
+              <a className="text-link" href={libraryUrl({ ...filters, search: "" })}>
+                Clear search
               </a>
             )}
           </form>
+          {tag && (
+            <p className="tag-filter">
+              Tagged <strong>{tag}</strong>{" "}
+              <a className="text-link" href={libraryUrl({ ...filters, tag: "" })}>
+                Clear tag
+              </a>
+            </p>
+          )}
+          {category && (
+            <p className="tag-filter">
+              Category:{" "}
+              <strong>
+                {category === "0"
+                  ? "Uncategorized"
+                  : (activeCategory?.name ?? (categoryError ? "Unavailable" : "Loading…"))}
+              </strong>{" "}
+              <a className="text-link" href={libraryUrl({ ...filters, category: "" })}>
+                Clear category
+              </a>
+            </p>
+          )}
           {error && (
             <p className="panel error" role="alert">
               {error}
@@ -146,46 +267,466 @@ function LibraryPage() {
             <>
               {data.models.length === 0 && (
                 <div className="panel empty">
-                  <h2>{search ? "No matching models" : "Your library is empty"}</h2>
+                  <h2>{isFiltered || page > 0 ? "No matching models" : "Your library is empty"}</h2>
                   <p>
-                    {search
-                      ? "Try a different search term."
-                      : "Upload a model file to see it here."}
+                    {isFiltered
+                      ? "Try a different search term or clear the filter."
+                      : page === 0 && "Upload a model file to see it here."}
                   </p>
                 </div>
               )}
               <ul className="model-list">
                 {data.models.map((model) => (
-                  <li key={model.id}>
-                    <a className="panel model-row" href={`/models/${model.id}`}>
+                  <li className="panel model-card" key={model.id}>
+                    <a className="model-row" href={`/models/${model.id}`}>
                       <strong>{model.title}</strong>
                       <Badge>
                         {model.file_count} {model.file_count === 1 ? "file" : "files"}
                       </Badge>
                     </a>
+                    {(model.category || model.tags.length > 0) && (
+                      <ul className="tag-list" aria-label={`Category and tags for ${model.title}`}>
+                        {model.category && (
+                          <li>
+                            <Badge
+                              rounded
+                              className="tag-link"
+                              render={
+                                <a
+                                  href={libraryUrl({
+                                    ...filters,
+                                    category: String(model.category.id),
+                                  })}
+                                  aria-label={`Category: ${model.category.name}`}
+                                />
+                              }
+                            >
+                              {model.category.name}
+                            </Badge>
+                          </li>
+                        )}
+                        {model.tags.map((name) => (
+                          <li key={name}>
+                            <Badge
+                              color="teal"
+                              rounded
+                              className="tag-link"
+                              render={<a href={libraryUrl({ ...filters, tag: name })} />}
+                            >
+                              {name}
+                            </Badge>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </li>
                 ))}
               </ul>
-              {(page > 0 || data.has_more) && (
-                <nav className="pagination" aria-label="Library pages">
-                  {page > 0 && (
-                    <a className="text-link" href={pageUrl(page - 1)}>
-                      Previous
-                    </a>
-                  )}
-                  <span>Page {page + 1}</span>
-                  {data.has_more && (
-                    <a className="text-link" href={pageUrl(page + 1)}>
-                      Next
-                    </a>
-                  )}
-                </nav>
-              )}
+              <Pagination
+                page={page}
+                hasMore={data.has_more}
+                pageUrl={(index) => libraryUrl({ ...filters, page: index })}
+              />
             </>
           )}
         </section>
         <Upload />
       </div>
+    </>
+  );
+}
+
+function CatalogPage({ kind }: { kind: "tag" | "category" }) {
+  const isTag = kind === "tag";
+  const path = isTag ? "/tags" : "/categories";
+  const heading = isTag ? "Tags" : "Categories";
+  const plural = heading.toLowerCase();
+  const page = currentPage(new URLSearchParams(window.location.search));
+  const [version, setVersion] = useState(0);
+  const { data, error } = useResource<TagPage | CategoryPage>(`/api${path}?page=${page}`, version);
+  const entries =
+    data &&
+    ("tags" in data
+      ? data.tags.map(({ tag, ...entry }) => ({ ...entry, name: tag }))
+      : data.categories);
+  const [newName, setNewName] = useState("");
+  const [editing, setEditing] = useState<number>();
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [status, setStatus] = useState("");
+
+  async function changeEntry(method: "POST" | "PATCH" | "DELETE", name: string, id?: number) {
+    setBusy(true);
+    setActionError("");
+    setStatus("");
+    try {
+      const result = await request<{ tag: string } | Category>(
+        id === undefined ? `/api${path}` : `/api${path}/${id}`,
+        {
+          method,
+          ...(method !== "DELETE" && {
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(isTag ? { tag: name } : { name }),
+          }),
+        },
+      );
+      const savedName = "tag" in result ? result.tag : result.name;
+      setVersion((current) => current + 1);
+      if (method === "POST") {
+        setNewName("");
+        setStatus(`Created “${savedName}”.`);
+      } else if (method === "PATCH") {
+        setEditing(undefined);
+        setStatus(`Renamed ${kind} to “${savedName}”.`);
+      } else {
+        setStatus(`Deleted “${savedName}”.`);
+      }
+    } catch (failure) {
+      setActionError(
+        failure instanceof Error ? failure.message : `Could not save the ${kind} change.`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function confirmDelete(entry: Category) {
+    if (window.confirm(`Delete “${entry.name}” and remove it from every model that uses it?`)) {
+      void changeEntry("DELETE", entry.name, entry.id);
+    }
+  }
+
+  return (
+    <>
+      <div className="page-heading">
+        <h1>{heading}</h1>
+        <p>
+          Manage shared {plural}, or choose a {kind} to see the models that use it.
+        </p>
+        {!isTag && (
+          <a className="text-link" href={libraryUrl({ category: "0" })}>
+            Browse uncategorized models
+          </a>
+        )}
+      </div>
+      <form
+        className="panel tag-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void changeEntry("POST", newName);
+        }}
+      >
+        <label htmlFor="new-name">New {kind} name</label>
+        <div className="tag-input-row">
+          <Input
+            id="new-name"
+            value={newName}
+            onChange={(event) => setNewName(event.target.value)}
+            placeholder={isTag ? "e.g. kitchen" : "e.g. Workshop"}
+            required
+            disabled={busy}
+          />
+          <Button variant="primary" type="submit" disabled={busy || !newName.trim()}>
+            Create {kind}
+          </Button>
+        </div>
+        {status && <p role="status">{status}</p>}
+        {actionError && (
+          <p className="error" role="alert">
+            {actionError}
+          </p>
+        )}
+      </form>
+      {error && (
+        <p className="panel error" role="alert">
+          {error}
+        </p>
+      )}
+      {!data && !error && <p role="status">Loading {plural}…</p>}
+      {data && entries && (
+        <>
+          {entries.length === 0 && (
+            <p className="panel empty">
+              {page === 0
+                ? `Create a ${kind} here before assigning it to a model.`
+                : `No ${plural} on this page.`}
+            </p>
+          )}
+          <ul className="model-list">
+            {entries.map((entry) => (
+              <li className="panel tag-admin-row" key={entry.id}>
+                {editing === entry.id ? (
+                  <form
+                    className="tag-form"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const name = String(new FormData(event.currentTarget).get("name"));
+                      void changeEntry("PATCH", name, entry.id);
+                    }}
+                  >
+                    <label htmlFor={`name-${entry.id}`}>Rename “{entry.name}”</label>
+                    <div className="tag-input-row">
+                      <Input
+                        id={`name-${entry.id}`}
+                        name="name"
+                        defaultValue={entry.name}
+                        required
+                        disabled={busy}
+                      />
+                      <Button type="submit" variant="primary" disabled={busy}>
+                        Save name
+                      </Button>
+                      <Button type="button" onClick={() => setEditing(undefined)} disabled={busy}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    <Badge
+                      color={isTag ? "teal" : undefined}
+                      rounded
+                      className="tag-link"
+                      render={
+                        <a
+                          href={libraryUrl(
+                            isTag ? { tag: entry.name } : { category: String(entry.id) },
+                          )}
+                        />
+                      }
+                    >
+                      {entry.name}
+                    </Badge>
+                    <span>
+                      {entry.model_count} {entry.model_count === 1 ? "model" : "models"}
+                    </span>
+                    <div className="tag-admin-actions">
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          setActionError("");
+                          setEditing(entry.id);
+                        }}
+                        disabled={busy}
+                        aria-label={`Rename ${entry.name}`}
+                      >
+                        Rename
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={() => confirmDelete(entry)}
+                        disabled={busy}
+                        aria-label={`Delete ${entry.name}`}
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+          <Pagination
+            page={page}
+            hasMore={data.has_more}
+            pageUrl={(index) => `${path}?page=${index}`}
+          />
+        </>
+      )}
+    </>
+  );
+}
+
+function TagEditor({
+  initialTags,
+  disabled,
+  onChange,
+}: {
+  initialTags: string[];
+  disabled: boolean;
+  onChange: () => void;
+}) {
+  const [tags, setTags] = useState(initialTags);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const search = draft.trim().toLowerCase();
+  const { data, error: searchError } = useResource<TagPage>(
+    [...search].length <= 48 ? `/api/tags?${new URLSearchParams({ q: search })}` : null,
+  );
+  const options = (data?.tags ?? [])
+    .map(({ tag }) => tag)
+    .filter((tag) => tag.includes(search) && !tags.includes(tag));
+
+  return (
+    <>
+      <label htmlFor="model-tags">Tags</label>
+      {tags.length > 0 && (
+        <ul className="tag-list" aria-label="Model tags">
+          {tags.map((tag) => (
+            <li key={tag}>
+              <input type="hidden" name="tags" value={tag} />
+              <Badge color="teal" rounded className="tag-badge">
+                {tag}
+                <Badge.Close
+                  aria-label={`Remove ${tag}`}
+                  disabled={disabled}
+                  onClick={() => {
+                    setTags(tags.filter((name) => name !== tag));
+                    setError("");
+                    onChange();
+                    input.current?.focus();
+                  }}
+                />
+              </Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Combobox.Root
+        multiple
+        items={options}
+        filter={null}
+        value={tags}
+        inputValue={draft}
+        disabled={disabled}
+        onInputValueChange={setDraft}
+        onValueChange={(next) => {
+          if (next.length > 20) {
+            setError("Use at most 20 tags per model.");
+          } else {
+            setTags(next);
+            setError("");
+            onChange();
+          }
+          setDraft("");
+        }}
+      >
+        <Combobox.Input
+          render={<Input />}
+          ref={input}
+          id="model-tags"
+          placeholder="Find an existing tag"
+          aria-describedby="tag-help"
+        />
+        <Combobox.Portal>
+          <Combobox.Positioner className="tag-options-positioner" sideOffset={4}>
+            <Combobox.Popup className="panel tag-options">
+              <Combobox.Empty>
+                {searchError ? "Could not load tags." : "No matching tags."}
+              </Combobox.Empty>
+              <Combobox.List>
+                {(tag: string) => (
+                  <Combobox.Item className="tag-option" key={tag} value={tag}>
+                    {tag}
+                  </Combobox.Item>
+                )}
+              </Combobox.List>
+            </Combobox.Popup>
+          </Combobox.Positioner>
+        </Combobox.Portal>
+      </Combobox.Root>
+      <p className="field-help" id="tag-help">
+        Select up to 20 existing tags. Use Save details to apply your changes.{" "}
+        <a className="text-link" href="/tags">
+          Manage tags
+        </a>
+      </p>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}
+
+function CategoryEditor({
+  initialCategory,
+  disabled,
+  onChange,
+}: {
+  initialCategory: Category | null;
+  disabled: boolean;
+  onChange: () => void;
+}) {
+  const [category, setCategory] = useState(initialCategory);
+  const [draft, setDraft] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const search = draft.trim();
+  const { data, error } = useResource<CategoryPage>(
+    [...search].length <= 80 ? `/api/categories?${new URLSearchParams({ q: search })}` : null,
+  );
+  const options = (data?.categories ?? []).filter(
+    (option) =>
+      option.id !== category?.id && option.name.toLowerCase().includes(search.toLowerCase()),
+  );
+
+  return (
+    <>
+      <label htmlFor="model-category">Category</label>
+      <input type="hidden" name="category_id" value={category?.id ?? ""} />
+      {category && (
+        <div>
+          <Badge rounded className="tag-badge">
+            {category.name}
+            <Badge.Close
+              aria-label={`Remove category ${category.name}`}
+              disabled={disabled}
+              onClick={() => {
+                setCategory(null);
+                onChange();
+                input.current?.focus();
+              }}
+            />
+          </Badge>
+        </div>
+      )}
+      <Combobox.Root<Category>
+        items={options}
+        filter={null}
+        value={null}
+        inputValue={draft}
+        disabled={disabled}
+        itemToStringLabel={(option) => option.name}
+        onInputValueChange={setDraft}
+        onValueChange={(option: Category | null) => {
+          if (!option) return;
+          setCategory(option);
+          setDraft("");
+          onChange();
+        }}
+      >
+        <Combobox.Input
+          render={<Input />}
+          ref={input}
+          id="model-category"
+          placeholder={category ? "Find a different category" : "Find an existing category"}
+          aria-describedby="category-help"
+        />
+        <Combobox.Portal>
+          <Combobox.Positioner className="tag-options-positioner" sideOffset={4}>
+            <Combobox.Popup className="panel tag-options">
+              <Combobox.Empty>
+                {error ? "Could not load categories." : "No matching categories."}
+              </Combobox.Empty>
+              <Combobox.List>
+                {(option: Category) => (
+                  <Combobox.Item className="tag-option" key={option.id} value={option}>
+                    {option.name}
+                  </Combobox.Item>
+                )}
+              </Combobox.List>
+            </Combobox.Popup>
+          </Combobox.Positioner>
+        </Combobox.Portal>
+      </Combobox.Root>
+      <p className="field-help" id="category-help">
+        Choose one category and save your changes.{" "}
+        <a className="text-link" href="/categories">
+          Manage categories
+        </a>
+      </p>
     </>
   );
 }
@@ -204,6 +745,8 @@ function ModelDetails({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
+    const tags = fields.getAll("tags");
+    const categoryId = fields.get("category_id");
     setSaving(true);
     setSaved(false);
     setError("");
@@ -214,6 +757,8 @@ function ModelDetails({
         body: JSON.stringify({
           title: fields.get("title"),
           notes: fields.get("notes"),
+          tags,
+          category_id: categoryId ? Number(categoryId) : null,
           revision: model.revision,
         }),
       });
@@ -249,6 +794,12 @@ function ModelDetails({
           placeholder="Print settings, material, or anything you want to remember"
           disabled={saving}
         />
+        <CategoryEditor
+          initialCategory={model.category}
+          disabled={saving}
+          onChange={() => setSaved(false)}
+        />
+        <TagEditor initialTags={model.tags} disabled={saving} onChange={() => setSaved(false)} />
         <div className="part-actions">
           <Button variant="primary" type="submit" disabled={saving}>
             {saving ? "Saving…" : "Save details"}
@@ -265,10 +816,81 @@ function ModelDetails({
   );
 }
 
+function fileKind(name: string) {
+  if (/\.(stl|3mf|step|stp)$/i.test(name)) return "3D";
+  if (/\.(txt|md)$/i.test(name)) return "Text";
+  return "Image";
+}
+
+function TextPreview({ url }: { url: string }) {
+  const [text, setText] = useState<string>();
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(url, { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error("Could not load the text preview.");
+        return response.text();
+      })
+      .then((value) => {
+        if (!controller.signal.aborted) setText(value);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      });
+    return () => controller.abort();
+  }, [url]);
+
+  if (failed) return <p role="alert">Could not preview this note. You can still download it.</p>;
+  if (text === undefined) return <p role="status">Loading note…</p>;
+  return <pre className="text-preview">{text}</pre>;
+}
+
+function FilePreview({ file }: { file: ModelFile }) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const kind = fileKind(file.name);
+  const url = `/api/files/${file.id}`;
+  const limit = kind === "Text" ? 256 * 1024 : previewByteLimit;
+
+  if (file.size > limit) {
+    return (
+      <p className="panel">
+        This file exceeds the {kind === "Text" ? "256 KiB" : "24 MiB"} preview limit. You can still
+        download it.
+      </p>
+    );
+  }
+  if (kind === "3D") {
+    return (
+      <section aria-label="3D preview">
+        <Suspense fallback={<p role="status">Loading 3D viewer…</p>}>
+          <Viewer url={url} name={file.name} />
+        </Suspense>
+      </section>
+    );
+  }
+  return (
+    <section className="panel attachment-preview" aria-label={`${kind} preview`}>
+      <h2>{file.name}</h2>
+      {kind === "Text" ? (
+        <TextPreview url={url} />
+      ) : imageFailed ? (
+        <p role="alert">Could not preview this picture. You can still download it.</p>
+      ) : (
+        <img src={url} alt={file.name} onError={() => setImageFailed(true)} />
+      )}
+    </section>
+  );
+}
+
 function ModelPage({ id }: { id: string }) {
   const { data, error, setData } = useResource<Model>(`/api/models/${id}`);
   const [selected, setSelected] = useState<number>();
-  const part = data?.files.find((item) => item.id === selected) ?? data?.files[0];
+  const activeFile =
+    data?.files.find((file) => file.id === selected) ??
+    data?.files.find((file) => fileKind(file.name) === "3D") ??
+    data?.files[0];
 
   useEffect(() => {
     if (data) document.title = `${data.title} · Makerbucket`;
@@ -293,20 +915,10 @@ function ModelPage({ id }: { id: string }) {
         </p>
       )}
       {!data && !error && <p role="status">Loading model…</p>}
-      {data && part && (
+      {data && (
         <div className="columns">
           <div className="model-main">
-            <section aria-label="3D preview">
-              {part.size > previewByteLimit ? (
-                <p className="panel">
-                  This part exceeds the 24 MiB preview limit. You can still download it.
-                </p>
-              ) : (
-                <Suspense fallback={<p role="status">Loading 3D viewer…</p>}>
-                  <Viewer key={part.id} url={`/api/files/${part.id}`} name={part.name} />
-                </Suspense>
-              )}
-            </section>
+            {activeFile && <FilePreview key={activeFile.id} file={activeFile} />}
             <ModelDetails
               model={data}
               onSave={(fields) => {
@@ -314,8 +926,8 @@ function ModelPage({ id }: { id: string }) {
               }}
             />
           </div>
-          <section className="panel parts-panel" aria-label="Model files">
-            <h2>Model files</h2>
+          <section className="panel parts-panel" aria-label="Files and attachments">
+            <h2>Files and attachments</h2>
             <ul>
               {data.files.map((file) => (
                 <li key={file.id} className="part">
@@ -332,10 +944,10 @@ function ModelPage({ id }: { id: string }) {
                   <div className="part-actions">
                     <Button
                       type="button"
-                      aria-pressed={file.id === part.id}
+                      aria-pressed={file.id === activeFile?.id}
                       onClick={() => setSelected(file.id)}
                     >
-                      {file.id === part.id ? "Selected" : "Preview"}
+                      {file.id === activeFile?.id ? "Selected" : "Preview"}
                     </Button>
                     <a className="text-link" href={`/api/files/${file.id}`} download={file.name}>
                       Download
@@ -352,7 +964,8 @@ function ModelPage({ id }: { id: string }) {
 }
 
 export function App() {
-  const model = /^\/models\/([a-zA-Z0-9-]+)$/.exec(window.location.pathname);
+  const path = window.location.pathname;
+  const model = /^\/models\/([a-zA-Z0-9-]+)$/.exec(path);
   return (
     <>
       <header className="site-header">
@@ -360,9 +973,25 @@ export function App() {
           <a href="/" className="brand">
             <span aria-hidden="true">M</span> Makerbucket
           </a>
+          <a className="text-link" href="/tags">
+            Tags
+          </a>
+          <a className="text-link" href="/categories">
+            Categories
+          </a>
         </div>
       </header>
-      <main className="shell">{model ? <ModelPage id={model[1]} /> : <LibraryPage />}</main>
+      <main className="shell">
+        {model ? (
+          <ModelPage id={model[1]} />
+        ) : path === "/tags" ? (
+          <CatalogPage kind="tag" />
+        ) : path === "/categories" ? (
+          <CatalogPage kind="category" />
+        ) : (
+          <LibraryPage />
+        )}
+      </main>
     </>
   );
 }

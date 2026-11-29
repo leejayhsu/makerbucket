@@ -62,12 +62,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(library::detail).patch(library::update_metadata),
         )
         .route("/files/{id}", get(library::download))
+        .route("/tags", get(library::list_tags).post(library::create_tag))
+        .route(
+            "/tags/{id}",
+            axum::routing::patch(library::rename_tag).delete(library::delete_tag),
+        )
+        .route(
+            "/categories",
+            get(library::list_categories).post(library::create_category),
+        )
+        .route(
+            "/categories/{id}",
+            get(library::get_category)
+                .patch(library::rename_category)
+                .delete(library::delete_category),
+        )
         .with_state(std::sync::Arc::new(state));
 
     let index = get_service(ServeFile::new(web.join("index.html")));
     let app = Router::new()
         .nest("/api", api)
         .route("/", index.clone())
+        .route("/tags", index.clone())
+        .route("/categories", index.clone())
         .route("/models/{id}", index)
         .nest_service("/assets", ServeDir::new(web.join("assets")));
 

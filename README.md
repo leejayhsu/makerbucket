@@ -2,7 +2,7 @@
 
 Makerbucket is a self-hosted 3D-print model library for a household, based on [Thingport](https://github.com/TautvydasDerzinskas/Thingport). Everyone on the household network shares one library.
 
-**Status:** Working prototype. Upload STL, 3MF, STEP, and STP files, individually or together in one model. Rename models and add notes, search by name, notes, or filename, preview individual parts, and download originals. See the [project checklist](PLAN.md) for what’s next.
+**Status:** Working prototype. Upload STL, 3MF, STEP, and STP files together in one model, with optional PNG, JPEG, WebP, GIF, TXT, and Markdown attachments. Edit model names and notes, assign one category and multiple tags, preview parts and attachments, and download originals. Search by name, notes, filename, tag, or category; filter by tag or category; and sort by name or date added. Use **Tags** and **Categories** to manage and browse the shared labels. See the [project checklist](PLAN.md) for what’s next.
 
 ## Run the prototype
 
@@ -27,7 +27,7 @@ To back up your library, stop Makerbucket and copy the entire data directory. To
 
 ## Scope
 
-The Three.js viewer supports orbit, pan, zoom, and reset. It handles binary and ASCII STL, standard 3MF models, and STEP/STP geometry. STEP tessellation runs in a browser worker and loads WebAssembly only when needed. Files over 24 MiB, overly complex models, and 3MF projects with unsupported slicer features can still be downloaded as originals. Categories and tags, thumbnails, and optional AI organization are planned.
+The Three.js viewer supports orbit, pan, zoom, and reset. It handles binary and ASCII STL, standard 3MF models, and STEP/STP geometry. STEP tessellation runs in a browser worker and loads WebAssembly only when needed. Files over 24 MiB, overly complex models, and 3MF projects with unsupported slicer features can still be downloaded as originals. Thumbnails and optional AI organization are planned.
 
 Makerbucket has no accounts or sign-in. Website import and playlist syncing, OpenSCAD, mesh editing, and AI-assisted design are outside the project scope.
 

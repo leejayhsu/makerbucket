@@ -20,6 +20,8 @@ const MAX_FILES: usize = 32;
 const MAX_FILE_BYTES: i64 = 128 * 1024 * 1024;
 const MAX_TITLE_CHARS: usize = 160;
 const MAX_NOTES_CHARS: usize = 4000;
+const MAX_TAGS: usize = 20;
+const MAX_TAG_CHARS: usize = 48;
 
 pub struct AppState {
     pub db: SqlitePool,
@@ -27,20 +29,34 @@ pub struct AppState {
     pub upload_slots: Semaphore,
 }
 
-enum ModelFormat {
+enum FileFormat {
     Stl,
     ThreeMf,
     Step,
+    Png,
+    Jpeg,
+    Webp,
+    Gif,
+    Text,
 }
 
-impl ModelFormat {
+impl FileFormat {
     fn from_name(name: &str) -> Option<Self> {
         match name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
             "stl" => Some(Self::Stl),
             "3mf" => Some(Self::ThreeMf),
             "step" | "stp" => Some(Self::Step),
+            "png" => Some(Self::Png),
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            "webp" => Some(Self::Webp),
+            "gif" => Some(Self::Gif),
+            "txt" | "md" => Some(Self::Text),
             _ => None,
         }
+    }
+
+    fn is_geometry(&self) -> bool {
+        matches!(self, Self::Stl | Self::ThreeMf | Self::Step)
     }
 
     fn content_type(&self) -> &'static str {
@@ -48,6 +64,11 @@ impl ModelFormat {
             Self::Stl => "model/stl",
             Self::ThreeMf => "model/3mf",
             Self::Step => "model/step",
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Webp => "image/webp",
+            Self::Gif => "image/gif",
+            Self::Text => "text/plain; charset=utf-8",
         }
     }
 
@@ -70,6 +91,11 @@ impl ModelFormat {
                 .unwrap_or(prefix)
                 .trim_ascii_start()
                 .starts_with(b"ISO-10303-21;"),
+            Self::Png => prefix.starts_with(b"\x89PNG\r\n\x1a\n"),
+            Self::Jpeg => prefix.starts_with(b"\xff\xd8\xff"),
+            Self::Webp => prefix.starts_with(b"RIFF") && prefix.get(8..12) == Some(b"WEBP"),
+            Self::Gif => prefix.starts_with(b"GIF87a") || prefix.starts_with(b"GIF89a"),
+            Self::Text => size > 0,
         }
     }
 }
@@ -125,6 +151,10 @@ pub struct ModelSummary {
     id: String,
     title: String,
     file_count: i64,
+    #[sqlx(json)]
+    category: Option<Category>,
+    #[sqlx(json)]
+    tags: Vec<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -140,7 +170,16 @@ pub struct ModelMetadata {
     title: String,
     notes: String,
     revision: i64,
+    #[sqlx(json)]
+    category: Option<Category>,
+    #[sqlx(json)]
+    tags: Vec<String>,
 }
+
+const SELECT_METADATA: &str = "SELECT m.id, m.title, m.notes, m.revision,
+     CASE WHEN c.id IS NULL THEN 'null' ELSE json_object('id', c.id, 'name', c.name) END AS category,
+     (SELECT json_group_array(tag ORDER BY tag) FROM model_tags WHERE model_id = m.id) AS tags
+     FROM models m LEFT JOIN categories c ON c.id = m.category_id WHERE m.id = ?";
 
 #[derive(Serialize)]
 pub struct ModelDetail {
@@ -154,6 +193,29 @@ pub struct MetadataUpdate {
     title: String,
     notes: String,
     revision: i64,
+    tags: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_category_change")]
+    category_id: Option<Option<i64>>,
+}
+
+// An omitted field keeps the current category; an explicit null clears it.
+fn deserialize_category_change<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<i64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ModelSort {
+    #[default]
+    Newest,
+    Oldest,
+    NameAsc,
+    NameDesc,
 }
 
 #[derive(Deserialize)]
@@ -161,13 +223,305 @@ pub struct ListQuery {
     #[serde(default)]
     q: String,
     #[serde(default)]
+    tag: String,
+    #[serde(default)]
     page: u32,
+    category: Option<i64>,
+    #[serde(default)]
+    sort: ModelSort,
 }
 
 #[derive(Serialize)]
 pub struct ModelPage {
     models: Vec<ModelSummary>,
     has_more: bool,
+}
+
+#[derive(Deserialize)]
+pub struct CatalogQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    page: u32,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct TagSummary {
+    id: i64,
+    tag: String,
+    model_count: i64,
+}
+
+#[derive(Serialize)]
+pub struct TagPage {
+    tags: Vec<TagSummary>,
+    has_more: bool,
+}
+
+pub async fn list_tags(
+    State(state): SharedState,
+    Query(query): Query<CatalogQuery>,
+) -> Result<Json<TagPage>> {
+    let search = query.q.trim().to_lowercase();
+    if search.chars().count() > MAX_TAG_CHARS {
+        return Err(ApiError::bad_request(
+            "Tag search is limited to 48 characters.",
+        ));
+    }
+    let mut tags = sqlx::query_as(
+        "SELECT t.id, t.name AS tag,
+             (SELECT COUNT(*) FROM model_tags WHERE tag = t.name) AS model_count
+         FROM tags t WHERE ?1 = '' OR instr(t.name, ?1) > 0
+         ORDER BY (t.name = ?1) DESC, t.name LIMIT ?2 OFFSET ?3",
+    )
+    .bind(search)
+    .bind(PAGE_SIZE + 1)
+    .bind(i64::from(query.page) * PAGE_SIZE)
+    .fetch_all(&state.db)
+    .await?;
+    let has_more = tags.len() > PAGE_SIZE as usize;
+    tags.truncate(PAGE_SIZE as usize);
+    Ok(Json(TagPage { tags, has_more }))
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct TagName {
+    tag: String,
+}
+
+fn tag_write_error(error: sqlx::Error) -> ApiError {
+    if error
+        .as_database_error()
+        .is_some_and(|error| error.is_unique_violation())
+    {
+        ApiError(StatusCode::CONFLICT, "A tag with that name already exists.")
+    } else {
+        error.into()
+    }
+}
+
+pub async fn create_tag(
+    State(state): SharedState,
+    headers: HeaderMap,
+    Json(input): Json<TagName>,
+) -> Result<(StatusCode, Json<TagName>)> {
+    require_same_origin(&headers)?;
+    let tag = normalize_tag(&input.tag)?;
+    sqlx::query("INSERT INTO tags (name) VALUES (?)")
+        .bind(&tag)
+        .execute(&state.db)
+        .await
+        .map_err(tag_write_error)?;
+    Ok((StatusCode::CREATED, Json(TagName { tag })))
+}
+
+pub async fn rename_tag(
+    State(state): SharedState,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    Json(input): Json<TagName>,
+) -> Result<Json<TagName>> {
+    require_same_origin(&headers)?;
+    let tag = normalize_tag(&input.tag)?;
+    let updated = sqlx::query("UPDATE tags SET name = ? WHERE id = ?")
+        .bind(&tag)
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(tag_write_error)?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Tag not found."));
+    }
+    Ok(Json(TagName { tag }))
+}
+
+pub async fn delete_tag(
+    State(state): SharedState,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Json<TagName>> {
+    require_same_origin(&headers)?;
+    let tag = sqlx::query_scalar("DELETE FROM tags WHERE id = ? RETURNING name")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Tag not found."))?;
+    Ok(Json(TagName { tag }))
+}
+
+fn normalize_tag(tag: &str) -> Result<String> {
+    let tag = tag.trim().to_lowercase();
+    if tag.is_empty()
+        || tag.chars().count() > MAX_TAG_CHARS
+        || tag.chars().any(|ch| ch == ',' || ch.is_control())
+    {
+        return Err(ApiError::bad_request(
+            "Tags must be 1–48 characters, without commas or control characters.",
+        ));
+    }
+    Ok(tag)
+}
+
+fn normalize_tags(tags: Vec<String>) -> Result<Vec<String>> {
+    let mut tags: Vec<_> = tags
+        .iter()
+        .map(|tag| normalize_tag(tag))
+        .collect::<Result<_>>()?;
+    tags.sort_unstable();
+    tags.dedup();
+    if tags.len() > MAX_TAGS {
+        return Err(ApiError::bad_request("Use at most 20 tags per model."));
+    }
+    Ok(tags)
+}
+
+const MAX_CATEGORY_CHARS: usize = 80;
+
+#[derive(Deserialize, Serialize, sqlx::FromRow)]
+pub struct Category {
+    id: i64,
+    name: String,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct CategorySummary {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    category: Category,
+    model_count: i64,
+}
+
+#[derive(Serialize)]
+pub struct CategoryPage {
+    categories: Vec<CategorySummary>,
+    has_more: bool,
+}
+
+pub async fn list_categories(
+    State(state): SharedState,
+    Query(query): Query<CatalogQuery>,
+) -> Result<Json<CategoryPage>> {
+    let search = query.q.trim();
+    if search.chars().count() > MAX_CATEGORY_CHARS {
+        return Err(ApiError::bad_request(
+            "Category search is limited to 80 characters.",
+        ));
+    }
+    let mut categories = sqlx::query_as(
+        "SELECT c.id, c.name,
+             (SELECT COUNT(*) FROM models WHERE category_id = c.id) AS model_count
+         FROM categories c WHERE ?1 = '' OR instr(c.name_key, ?1) > 0
+         ORDER BY (c.name_key = ?1) DESC, c.name_key LIMIT ?2 OFFSET ?3",
+    )
+    .bind(search.to_lowercase())
+    .bind(PAGE_SIZE + 1)
+    .bind(i64::from(query.page) * PAGE_SIZE)
+    .fetch_all(&state.db)
+    .await?;
+    let has_more = categories.len() > PAGE_SIZE as usize;
+    categories.truncate(PAGE_SIZE as usize);
+    Ok(Json(CategoryPage {
+        categories,
+        has_more,
+    }))
+}
+
+const CATEGORY_NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND, "Category not found.");
+
+pub async fn get_category(
+    State(state): SharedState,
+    Path(id): Path<i64>,
+) -> Result<Json<Category>> {
+    let category = sqlx::query_as("SELECT id, name FROM categories WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(CATEGORY_NOT_FOUND)?;
+    Ok(Json(category))
+}
+
+#[derive(Deserialize)]
+pub struct CategoryName {
+    name: String,
+}
+
+fn category_name(input: &CategoryName) -> Result<&str> {
+    let name = input.name.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_CATEGORY_CHARS
+        || name.chars().any(char::is_control)
+    {
+        return Err(ApiError::bad_request(
+            "Category names must be 1–80 characters, without control characters.",
+        ));
+    }
+    Ok(name)
+}
+
+fn category_write_error(error: sqlx::Error) -> ApiError {
+    if error
+        .as_database_error()
+        .is_some_and(|error| error.is_unique_violation())
+    {
+        ApiError(
+            StatusCode::CONFLICT,
+            "A category with that name already exists.",
+        )
+    } else {
+        error.into()
+    }
+}
+
+pub async fn create_category(
+    State(state): SharedState,
+    headers: HeaderMap,
+    Json(input): Json<CategoryName>,
+) -> Result<(StatusCode, Json<Category>)> {
+    require_same_origin(&headers)?;
+    let name = category_name(&input)?;
+    let category =
+        sqlx::query_as("INSERT INTO categories (name, name_key) VALUES (?, ?) RETURNING id, name")
+            .bind(name)
+            .bind(name.to_lowercase())
+            .fetch_one(&state.db)
+            .await
+            .map_err(category_write_error)?;
+    Ok((StatusCode::CREATED, Json(category)))
+}
+
+pub async fn rename_category(
+    State(state): SharedState,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    Json(input): Json<CategoryName>,
+) -> Result<Json<Category>> {
+    require_same_origin(&headers)?;
+    let name = category_name(&input)?;
+    let category = sqlx::query_as(
+        "UPDATE categories SET name = ?, name_key = ? WHERE id = ? RETURNING id, name",
+    )
+    .bind(name)
+    .bind(name.to_lowercase())
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(category_write_error)?
+    .ok_or(CATEGORY_NOT_FOUND)?;
+    Ok(Json(category))
+}
+
+pub async fn delete_category(
+    State(state): SharedState,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Result<Json<Category>> {
+    require_same_origin(&headers)?;
+    let category = sqlx::query_as("DELETE FROM categories WHERE id = ? RETURNING id, name")
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(CATEGORY_NOT_FOUND)?;
+    Ok(Json(category))
 }
 
 pub async fn list(
@@ -180,20 +534,42 @@ pub async fn list(
             "Search is limited to 160 characters.",
         ));
     }
-    let mut models = sqlx::query_as::<_, ModelSummary>(
-        "SELECT m.id, m.title, (SELECT COUNT(*) FROM files WHERE model_id = m.id) AS file_count
-         FROM models m
-         WHERE ?1 = '' OR instr(lower(m.title), lower(?1)) > 0
-         OR instr(lower(m.notes), lower(?1)) > 0 OR EXISTS (
-             SELECT 1 FROM files f WHERE f.model_id = m.id AND instr(lower(f.name), lower(?1)) > 0
-         )
-         ORDER BY m.created_at DESC, m.id DESC LIMIT ?2 OFFSET ?3",
-    )
-    .bind(search)
-    .bind(PAGE_SIZE + 1)
-    .bind(i64::from(query.page) * PAGE_SIZE)
-    .fetch_all(&state.db)
-    .await?;
+    let tag = if query.tag.trim().is_empty() {
+        String::new()
+    } else {
+        normalize_tag(&query.tag)?
+    };
+    let order = match query.sort {
+        ModelSort::Newest => "m.created_at DESC, m.id DESC",
+        ModelSort::Oldest => "m.created_at ASC, m.id ASC",
+        ModelSort::NameAsc => "m.title COLLATE NOCASE ASC, m.id ASC",
+        ModelSort::NameDesc => "m.title COLLATE NOCASE DESC, m.id DESC",
+    };
+    let statement = format!(
+        "SELECT m.id, m.title, (SELECT COUNT(*) FROM files WHERE model_id = m.id) AS file_count,
+             CASE WHEN c.id IS NULL THEN 'null' ELSE json_object('id', c.id, 'name', c.name) END AS category,
+             (SELECT json_group_array(tag ORDER BY tag) FROM model_tags WHERE model_id = m.id) AS tags
+         FROM models m LEFT JOIN categories c ON c.id = m.category_id
+         WHERE (?1 = '' OR instr(lower(m.title), lower(?1)) > 0
+             OR instr(lower(m.notes), lower(?1)) > 0 OR instr(c.name_key, ?2) > 0 OR EXISTS (
+                 SELECT 1 FROM files f WHERE f.model_id = m.id AND instr(lower(f.name), lower(?1)) > 0
+             ) OR EXISTS (
+                 SELECT 1 FROM model_tags t WHERE t.model_id = m.id AND instr(t.tag, ?2) > 0
+             )
+         ) AND (?3 = '' OR EXISTS (
+             SELECT 1 FROM model_tags t WHERE t.model_id = m.id AND t.tag = ?3
+          )) AND (?4 IS NULL OR m.category_id = ?4 OR (?4 = 0 AND m.category_id IS NULL))
+         ORDER BY {order} LIMIT ?5 OFFSET ?6"
+    );
+    let mut models = sqlx::query_as(&statement)
+        .bind(search)
+        .bind(search.to_lowercase())
+        .bind(tag)
+        .bind(query.category)
+        .bind(PAGE_SIZE + 1)
+        .bind(i64::from(query.page) * PAGE_SIZE)
+        .fetch_all(&state.db)
+        .await?;
     let has_more = models.len() > PAGE_SIZE as usize;
     models.truncate(PAGE_SIZE as usize);
     Ok(Json(ModelPage { models, has_more }))
@@ -203,7 +579,7 @@ pub async fn detail(
     State(state): SharedState,
     Path(id): Path<String>,
 ) -> Result<Json<ModelDetail>> {
-    let metadata = sqlx::query_as("SELECT id, title, notes, revision FROM models WHERE id = ?")
+    let metadata = sqlx::query_as(SELECT_METADATA)
         .bind(&id)
         .fetch_optional(&state.db)
         .await?
@@ -235,32 +611,75 @@ pub async fn update_metadata(
             "Notes are limited to 4,000 characters.",
         ));
     }
-    let metadata = sqlx::query_as(
+    let tags = update.tags.map(normalize_tags).transpose()?;
+    let mut transaction = state.db.begin().await?;
+    let updated = sqlx::query(
         "UPDATE models SET title = ?, notes = ?, revision = revision + 1
-         WHERE id = ? AND revision = ? RETURNING id, title, notes, revision",
+         WHERE id = ? AND revision = ?",
     )
     .bind(title)
     .bind(notes)
     .bind(&id)
     .bind(update.revision)
-    .fetch_optional(&state.db)
+    .execute(&mut *transaction)
     .await?;
-    if let Some(metadata) = metadata {
-        return Ok(Json(metadata));
+    if updated.rows_affected() == 0 {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM models WHERE id = ?)")
+            .bind(&id)
+            .fetch_one(&mut *transaction)
+            .await?;
+        return Err(if exists {
+            ApiError(
+                StatusCode::CONFLICT,
+                "This model was edited elsewhere. Reload before saving again.",
+            )
+        } else {
+            ApiError(StatusCode::NOT_FOUND, "Model not found.")
+        });
     }
 
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM models WHERE id = ?)")
-        .bind(id)
-        .fetch_one(&state.db)
+    if let Some(category_id) = update.category_id {
+        let assigned = sqlx::query(
+            "UPDATE models SET category_id = ?1 WHERE id = ?2 AND
+             (?1 IS NULL OR EXISTS(SELECT 1 FROM categories WHERE id = ?1))",
+        )
+        .bind(category_id)
+        .bind(&id)
+        .execute(&mut *transaction)
         .await?;
-    if exists {
-        Err(ApiError(
-            StatusCode::CONFLICT,
-            "This model was edited elsewhere. Reload before saving again.",
-        ))
-    } else {
-        Err(ApiError(StatusCode::NOT_FOUND, "Model not found."))
+        if assigned.rows_affected() == 0 {
+            return Err(ApiError::bad_request(
+                "The selected category no longer exists. Choose an existing category.",
+            ));
+        }
     }
+
+    if let Some(tags) = tags {
+        sqlx::query("DELETE FROM model_tags WHERE model_id = ?")
+            .bind(&id)
+            .execute(&mut *transaction)
+            .await?;
+        for tag in tags {
+            let assigned = sqlx::query(
+                "INSERT INTO model_tags (model_id, tag) SELECT ?, name FROM tags WHERE name = ?",
+            )
+            .bind(&id)
+            .bind(tag)
+            .execute(&mut *transaction)
+            .await?;
+            if assigned.rows_affected() == 0 {
+                return Err(ApiError::bad_request(
+                    "A selected tag does not exist. Choose a tag from the shared catalog.",
+                ));
+            }
+        }
+    }
+    let metadata = sqlx::query_as(SELECT_METADATA)
+        .bind(&id)
+        .fetch_one(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(Json(metadata))
 }
 
 fn require_same_origin(headers: &HeaderMap) -> Result<()> {
@@ -336,15 +755,18 @@ pub async fn upload(
                     return Err(ApiError::bad_request("Upload at most 32 files per model."));
                 }
                 let path = directory.path().join(received.len().to_string());
-                received.push(write_model_file(field, path).await?);
+                received.push(write_upload_file(field, path).await?);
             }
             _ => return Err(ApiError::bad_request("Unexpected upload field.")),
         }
     }
 
     let first = received
-        .first()
-        .ok_or(ApiError::bad_request("Choose at least one model file."))?;
+        .iter()
+        .find(|(_, _, format)| format.is_geometry())
+        .ok_or(ApiError::bad_request(
+            "Include at least one STL, 3MF, STEP, or STP file.",
+        ))?;
     if title.is_empty() {
         title = first
             .0
@@ -366,7 +788,7 @@ pub async fn upload(
         .execute(&mut *transaction)
         .await?;
     let mut files = Vec::with_capacity(received.len());
-    for (position, (name, size)) in received.into_iter().enumerate() {
+    for (position, (name, size, _)) in received.into_iter().enumerate() {
         let file_id =
             sqlx::query("INSERT INTO files (model_id, position, name, size) VALUES (?, ?, ?, ?)")
                 .bind(&id)
@@ -396,6 +818,8 @@ pub async fn upload(
                     title,
                     notes: String::new(),
                     revision: 0,
+                    category: None,
+                    tags: Vec::new(),
                 },
                 files,
             }),
@@ -406,13 +830,16 @@ pub async fn upload(
     .map_err(ApiError::from)
 }
 
-async fn write_model_file(mut field: Field<'_>, path: PathBuf) -> Result<(String, i64)> {
+async fn write_upload_file(
+    mut field: Field<'_>,
+    path: PathBuf,
+) -> Result<(String, i64, FileFormat)> {
     let name = field.file_name().unwrap_or_default().to_owned();
     if name.len() > 255 || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
         return Err(ApiError::bad_request("Choose files with valid filenames."));
     }
-    let format = ModelFormat::from_name(&name).ok_or(ApiError::bad_request(
-        "Choose an STL, 3MF, STEP, or STP file.",
+    let format = FileFormat::from_name(&name).ok_or(ApiError::bad_request(
+        "Choose STL, 3MF, STEP, STP, PNG, JPEG, WebP, GIF, TXT, or Markdown files.",
     ))?;
 
     let mut output = fs::File::create(path).await?;
@@ -434,12 +861,12 @@ async fn write_model_file(mut field: Field<'_>, path: PathBuf) -> Result<(String
     }
     if !format.matches_header(&prefix[..prefix_len], size) {
         return Err(ApiError::bad_request(
-            "One of the files does not match its model file extension.",
+            "One of the files is empty or does not match its extension.",
         ));
     }
     output.flush().await?;
     output.sync_all().await?;
-    Ok((name, size))
+    Ok((name, size, format))
 }
 
 pub async fn download(State(state): SharedState, Path(id): Path<i64>) -> Result<Response> {
@@ -458,7 +885,7 @@ pub async fn download(State(state): SharedState, Path(id): Path<i64>) -> Result<
         [
             (
                 header::CONTENT_TYPE,
-                ModelFormat::from_name(&name)
+                FileFormat::from_name(&name)
                     .map_or("application/octet-stream", |format| format.content_type())
                     .to_owned(),
             ),
