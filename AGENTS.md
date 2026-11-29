@@ -14,6 +14,7 @@ Read `README.md` for product scope and `PLAN.md` for implementation order. The u
 - Use SQLite migrations and a small connection pool. Stream originals to and from app-managed storage, enforce upload limits, and treat uploaded filenames as labels rather than storage paths.
 - Prefer low idle RAM and bounded work: paginate the library, limit concurrent imports and previews, and avoid idle workers and heavyweight sidecar services. Note any material memory trade-off in the plan.
 - Use React, TypeScript, Vite 8 with Rolldown and the official Vite React plugin, and `@fluxui-dev/react`. Prefer the Vite ecosystem and keep Vite, Oxlint, and Oxfmt on the latest compatible stable releases. Use TanStack Router if client-side routing becomes necessary.
+- Load the `makerbucket-frontend` skill for UI work. Use Flux badges with their default corner radius; omit the `rounded` prop.
 - Use Three.js directly, load format-specific preview code on demand, and dispose of viewer resources when their UI closes.
 - Keep AI optional and server-side. Send only model metadata needed for categorization and tagging; keep endpoint credentials out of the browser and validate suggestions before displaying or applying them.
 
