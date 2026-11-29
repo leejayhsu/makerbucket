@@ -54,7 +54,8 @@ export async function loadPreviewScene(url: string, name: string, signal: AbortS
     if (vertices < 3 || vertices > maxPreviewVertices || meshCount > maxPreviewMeshes) {
       throw new Error("Unsupported triangle count.");
     }
-    const sphere = new Box3().setFromObject(model).getBoundingSphere(new Sphere());
+    const bounds = new Box3().setFromObject(model);
+    const sphere = bounds.getBoundingSphere(new Sphere());
     const radius = sphere.radius;
     if (!Number.isFinite(radius) || radius <= 0) throw new Error("Invalid model bounds.");
     model.position.sub(sphere.center);
@@ -65,7 +66,7 @@ export async function loadPreviewScene(url: string, name: string, signal: AbortS
     const keyLight = new DirectionalLight(0xffffff, 2.5);
     keyLight.position.set(2, -3, 4);
     scene.add(keyLight);
-    return { scene, model, radius };
+    return { scene, model, radius, bounds };
   } catch (error) {
     disposeModel(model);
     throw error;
