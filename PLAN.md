@@ -1,0 +1,73 @@
+# Makerbucket implementation plan
+
+Goal: run a lightweight 3D-print model library on the existing homeserver. A family member should be able to upload a print, find it later, inspect its parts in 3D, and download the unchanged originals.
+
+## Architecture
+
+| Area | Initial approach |
+| --- | --- |
+| HTTP | One stable Rust binary using Tokio, Axum, and Tower HTTP. Serve `/api` and the Vite production build from the same origin. Use Vite's development proxy for local UI work. |
+| Data | SQLx with SQLite and versioned migrations. Enable foreign keys, use WAL and a small connection pool, and keep the database and files under one persistent data directory. |
+| Library | One shared catalog. A model has a title, optional notes and category, zero or more tags, and one or more STL, 3MF, or STEP/STP files. Start with flat categories and use tags for cross-cutting groups. |
+| Originals | Store files on disk under generated keys. Retain their original names as metadata and stream uploads and downloads. |
+| Frontend | React 19+, TypeScript, Vite 8 with Rolldown, the official React plugin, Oxlint, Oxfmt, and Tailwind CSS 4.2+. Use `@fluxui-dev/react` and `FluxProvider` as described in the [Vite installation guide](https://fluxui.dev/react/docs/installation). |
+| 3D | Lazy-load Three.js and each format loader in the browser. Tessellate STEP in a disposable worker with Open CASCADE WebAssembly. Keep preview work off the server. |
+| AI | Optional, on-demand requests to one explicitly configured OpenAI-compatible endpoint; favor an existing local or LAN endpoint if available. Makerbucket does not ship or start a model server. |
+
+## Implementation checklist
+
+The prototype gets a file from disk into the 3D viewer first. The next library priorities are model and file deletion, appending parts, and organizing the catalog with categories and tags.
+
+### 1. Scaffold the app
+
+- [x] Set up `backend/` for Rust and `frontend/` for React. Build a small Flux UI shell and an HTTP health endpoint.
+- [x] Add listen address, data directory, and frontend build path configuration. Default to loopback and document binding to a LAN address.
+- [x] Verify that one production process serves both the frontend and API, including a direct visit to a frontend detail URL.
+- [x] Upgrade to Vite 8, Oxlint, and Oxfmt; verify the production build through Chromium.
+
+### 2. Build the model library
+
+- [x] Add SQLite models and files, a paginated list, and search by title and filename. Start with SQLite queries and profile before adding full-text indexing.
+- [x] Upload one or more binary or ASCII STLs as one model and download the original bytes and filenames.
+- [x] Verify mixed STL, 3MF, STEP, and STP uploads, original downloads, and rejection of mislabeled files.
+- [x] Cap bytes per file and per request, file counts, and concurrent uploads. Stage uploads and drop staged files on request failure; publish each model and its files in one SQLite transaction.
+- [x] Build the upload, browse, and model detail pages with Flux components.
+- [x] Verify that a failed multi-file upload leaves no partial catalog entry or staged files, and that concurrent uploads do not overwrite originals.
+- [x] Add model renaming and searchable notes. Verify migration of an existing library and that a stale edit cannot overwrite a newer save.
+- [ ] Append parts to existing models and delete files or models. Account for filesystem cleanup after interrupted writes and deletions.
+- [ ] Add categories and tags; let users manage them without AI and search or filter by them.
+
+### 3. Add thumbnails and interactive previews
+
+Thingport's reference points are `frontend/src/components/media/ModelViewer/index.tsx`, `frontend/src/utils/modelLoaders.ts`, and `frontend/src/utils/modelSnapshotCache.ts`. It uses Three.js directly for both the viewer and card snapshots.
+
+- [x] Let the user pick a file on the model page. Fit the camera to the geometry and provide orbit, pan, zoom, and reset.
+- [x] Verify standard 3MF and STEP/STP previews and that STEP WebAssembly only loads on demand.
+- [x] Render on demand and release geometry, material, controls, and renderer resources when leaving the viewer or switching parts.
+- [x] Verify binary and ASCII models, multipart navigation, malformed and oversized meshes, and the unsupported-WebGL fallback in Chromium. Verify that downloads stay available when rendering fails.
+- [ ] Render card thumbnails for visible models using a bounded, sequential browser queue and a bounded cache. Show placeholders for failed or oversized previews. Give the active viewer priority over thumbnail work.
+
+### 4. Add AI-assisted organization
+
+Thingport's `backend/src/services/aiCategorizationService.ts` provides the reference for category review. Makerbucket will add tag suggestions and keep requests manual.
+
+- [ ] Put a **Suggest organization** action on a model page. Use the title, model filenames, current category, existing tags, and optional notes to suggest one existing category or no match, plus a small set of tags. Prefer reusing existing tags.
+- [ ] Show an editable draft with Apply and Dismiss. Revalidate the draft on Apply and detect if the model metadata changed while the draft was open. Add suggested tags without removing existing ones. Applying a suggestion changes metadata only.
+- [ ] Configure the endpoint, model ID, and any API key on the server. Send only the documented model metadata and category and tag choices; no model file bytes or previews. Keep the action unavailable until configured. Limit concurrent requests, set timeouts, and surface provider failures without changing saved metadata.
+- [ ] Once the single-model flow works, add a bulk action for selected models if needed for initial library cleanup. Keep bounded work and reviewable results.
+
+### 5. Deploy and verify on the homeserver
+
+- [x] Document how to build and run the prototype as one service with a persistent data directory and a LAN-only address.
+- [x] Run the prototype on the homeserver's LAN address. Verify the live UI from the host and exercise the core flows with a separate test library.
+- [x] Test the documented stopped-service backup and restore to a separate data directory.
+- [ ] Measure idle and peak server and browser memory with representative models, then tune page size, concurrency, and preview limits.
+- [ ] Verify the full library, metadata, and AI review workflows from another device on the LAN.
+
+The preview runs as the transient user service `makerbucket-preview.service` at [http://192.168.4.63:28473](http://192.168.4.63:28473), using `data/` in the project directory. The release process used about 7 MiB RSS at idle with an empty library; larger libraries and peak usage still need measurement.
+
+## Deferred decisions
+
+- If an existing Thingport library needs to move, use a separate, one-time local import. Inventory what is available on disk and map original model files, titles, notes, categories, and tags where possible. Confirm which old libraries should be combined before importing; no live PostgreSQL dependency belongs in Makerbucket.
+- Revisit slicer-specific 3MF previews, including Bambu projects with separate object parts or multiple build plates, with sample files from the household.
+- Revisit local collections, folder trees, and bulk file import after testing the basic catalog with the household's files.
