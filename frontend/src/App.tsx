@@ -32,10 +32,9 @@ import {
   XMarkIcon,
 } from "@fluxui-dev/react/icons";
 import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
-import { CardThumbnail, type CardPreviewPreference } from "./CardThumbnail";
+import { CardThumbnail, type CardPreviewPreference, type ThumbnailStatus } from "./CardThumbnail";
 import { previewByteLimit } from "./previewLimits";
 import { StoragePage } from "./StoragePage";
-import { ThumbnailQueue } from "./thumbnailQueue";
 import { UploadFilePicker, uploadBody, type QueuedFile } from "./UploadFilePicker";
 
 const Viewer = lazy(() => import("./Viewer"));
@@ -68,6 +67,8 @@ type ModelSummary = {
   file_count: number;
   preview_file: ModelFile | null;
   preview_image_id: number | null;
+  thumbnail_id: number | null;
+  thumbnail_status: ThumbnailStatus;
   tags: string[];
   category: Category | null;
 };
@@ -377,9 +378,7 @@ type FavoriteResult = { favorite: boolean; failed: Set<string>; total: number };
 type BulkEdit = "category" | "tags";
 
 function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number }) {
-  const [thumbnails] = useState(() => new ThumbnailQueue());
   const [cardPreview, setCardPreview] = useState(readCardPreviewPreference);
-  useEffect(() => thumbnails.connect(), [thumbnails]);
   const { data: organization } = useResource<{ enabled: boolean }>("/api/organization");
   const [selection, setSelection] = useState<Set<string> | "batch" | null>(null);
   const [bulkEdit, setBulkEdit] = useState<BulkEdit | null>(null);
@@ -395,7 +394,48 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
   const query = libraryParams({ ...filters, page });
   query.delete("tag");
   if (tags.length) query.set("tags", tags.join(","));
-  const { data, error, setData } = useResource<ModelPage>(`/api/models?${query}`, version);
+  const listUrl = `/api/models?${query}`;
+  const { data, error, setData } = useResource<ModelPage>(listUrl, version);
+  const thumbnailsPending = data?.models.some((model) => model.thumbnail_status === "pending");
+  useEffect(() => {
+    if (!thumbnailsPending) return;
+    const controller = new AbortController();
+    let timer: number;
+    async function refreshThumbnails() {
+      if (!document.hidden) {
+        try {
+          const updated = await request<ModelPage>(listUrl, { signal: controller.signal });
+          const cards = new Map(updated.models.map((model) => [model.id, model]));
+          if (!controller.signal.aborted) {
+            setData(
+              (current) =>
+                current && {
+                  ...current,
+                  models: current.models.map((model) => {
+                    if (model.thumbnail_status !== "pending") return model;
+                    const card = cards.get(model.id);
+                    return {
+                      ...model,
+                      thumbnail_id: card?.thumbnail_id ?? null,
+                      thumbnail_status: card?.thumbnail_status ?? "unavailable",
+                      preview_file: card?.preview_file ?? null,
+                    };
+                  }),
+                },
+            );
+          }
+        } catch {
+          // Keep showing the current page and try again after a transient failure.
+        }
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(refreshThumbnails, 3000);
+    }
+    timer = window.setTimeout(refreshThumbnails, 3000);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [listUrl, setData, thumbnailsPending, version]);
   const selectedModels =
     selection && selection !== "batch"
       ? (data?.models.filter((model) => selection.has(model.id)) ?? [])
@@ -634,11 +674,12 @@ function LibraryPage({ filters, page }: { filters: LibraryFilters; page: number 
                     )}
                     <a className="model-row" href={`/models/${model.id}`}>
                       <CardThumbnail
-                        key={`${model.preview_image_id}:${model.preview_file?.id}`}
-                        file={model.preview_file ?? null}
+                        key={`${model.preview_image_id}:${model.thumbnail_id}`}
+                        oversized={(model.preview_file?.size ?? 0) > previewByteLimit}
                         imageId={model.preview_image_id ?? null}
                         preference={cardPreview}
-                        queue={thumbnails}
+                        thumbnailId={model.thumbnail_id}
+                        status={model.thumbnail_status}
                       />
                       <strong className="model-title">{model.title}</strong>
                       <Badge>

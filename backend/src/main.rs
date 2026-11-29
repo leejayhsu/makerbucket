@@ -1,6 +1,7 @@
 mod config;
 mod library;
 mod name_sort;
+mod thumbnail_render;
 
 use axum::{
     Json, Router,
@@ -8,14 +9,14 @@ use axum::{
     handler::Handler,
     routing::{delete, get, get_service, post, put},
 };
-use library::{AppState, organization, tag_merge};
+use library::{AppState, organization, tag_merge, thumbnails};
 use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 use tokio::{
     net::TcpListener,
     signal,
-    sync::{RwLock, Semaphore},
+    sync::{Notify, RwLock, Semaphore},
 };
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -24,8 +25,21 @@ struct Health {
     status: &'static str,
 }
 
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(thumbnails::RENDER_COMMAND.as_ref()) {
+        let format = args.next().ok_or("Missing thumbnail format")?;
+        let path = args.next().ok_or("Missing thumbnail source")?;
+        return thumbnail_render::write(
+            format.to_str().ok_or("Invalid thumbnail format")?,
+            Path::new(&path),
+        );
+    }
+    serve()
+}
+
 #[tokio::main(worker_threads = 2)]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let config = config::Config::load().await?;
     let listener = TcpListener::bind(config.listen).await?;
     let _storage_lock = library::lock_storage(&config.database)?;
@@ -42,15 +56,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     sqlx::migrate!().run(&db).await?;
 
-    let state = AppState {
+    let state = Arc::new(AppState {
         db,
         files: config.library,
         upload_slots: Semaphore::new(2),
         archive_slots: Arc::new(Semaphore::new(1)),
         storage_cleanup: Arc::new(RwLock::new(())),
+        thumbnail_work: Notify::new(),
         ai: config.ai,
-    };
+    });
     library::resume_storage_deletions(&state).await?;
+    let worker = tokio::spawn(thumbnails::work(state.clone(), std::env::current_exe()?));
     let upload_limit = DefaultBodyLimit::max(256 * 1024 * 1024);
     let api = Router::new()
         .route("/health", get(|| async { Json(Health { status: "ok" }) }))
@@ -92,6 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .layer(DefaultBodyLimit::max(32 * 1024)),
         )
         .route("/files/{id}", get(library::download))
+        .route("/thumbnails/{id}", get(thumbnails::get))
         .route("/tags", get(library::list_tags).post(library::create_tag))
         .route(
             "/tags/merge/preview",
@@ -115,7 +132,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .patch(library::rename_category)
                 .delete(library::delete_category),
         )
-        .with_state(Arc::new(state));
+        .with_state(state);
 
     let index = get_service(ServeFile::new(config.web.join("index.html")));
     let app = Router::new()
@@ -128,9 +145,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nest_service("/assets", ServeDir::new(config.web.join("assets")));
 
     println!("Makerbucket listening on http://{}", listener.local_addr()?);
-    axum::serve(listener, app)
+    let result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())
-        .await?;
+        .await;
+    worker.abort();
+    let _ = worker.await;
+    result?;
     Ok(())
 }
 

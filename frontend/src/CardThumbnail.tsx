@@ -1,33 +1,34 @@
 import { useEffect, useRef, useState } from "react";
-import { previewByteLimit } from "./previewLimits";
-import type { ThumbnailQueue } from "./thumbnailQueue";
 
 const visibleThreshold = 0.001;
 
 export type CardPreviewPreference = "photos" | "renders";
+export type ThumbnailStatus = "pending" | "ready" | "unavailable";
 
 export function CardThumbnail({
-  file,
+  oversized,
   imageId,
   preference,
-  queue,
+  thumbnailId,
+  status,
 }: {
-  file: { id: number; name: string; size: number } | null;
+  oversized: boolean;
   imageId: number | null;
   preference: CardPreviewPreference;
-  queue: ThumbnailQueue;
+  thumbnailId: number | null;
+  status: ThumbnailStatus;
 }) {
   const container = useRef<HTMLSpanElement>(null);
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
   const [imageFailed, setImageFailed] = useState(false);
-  const [result, setResult] = useState<string | null>();
+  const [thumbnailFailed, setThumbnailFailed] = useState(false);
   const imageUrl = imageId !== null && !imageFailed ? `/api/files/${imageId}` : null;
-  const oversized = file !== null && file.size > previewByteLimit;
-  const url = file ? `/api/files/${file.id}` : null;
-  const name = file?.name;
-  const canRender = url !== null && !!name && !oversized;
-  const preferRender = preference === "renders" || !imageUrl;
-  const showImage = imageUrl && (!preferRender || !canRender || result === null);
+  const thumbnailUrl =
+    status === "ready" && thumbnailId !== null && !thumbnailFailed
+      ? `/api/thumbnails/${thumbnailId}`
+      : null;
+  const showPhoto = imageUrl !== null && (preference === "photos" || !thumbnailUrl);
+  const src = showPhoto ? imageUrl : thumbnailUrl;
 
   useEffect(() => {
     if (typeof IntersectionObserver === "undefined") return;
@@ -41,27 +42,23 @@ export function CardThumbnail({
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    if (visible && preferRender && canRender) {
-      return queue.enqueue(url, name, setResult);
-    }
-  }, [visible, preferRender, canRender, url, name, queue]);
-
   return (
     <span className="card-thumbnail" ref={container} aria-hidden="true">
-      {showImage ? (
-        visible && (
-          <img src={imageUrl} alt="" decoding="async" onError={() => setImageFailed(true)} />
-        )
-      ) : visible && result ? (
-        <img src={result} alt="" />
-      ) : oversized ? (
-        "Too large"
-      ) : !canRender || (visible && result === null) ? (
-        "Unavailable"
-      ) : (
-        "3D"
-      )}
+      {src
+        ? visible && (
+            <img
+              key={src}
+              src={src}
+              alt=""
+              decoding="async"
+              onError={() => (showPhoto ? setImageFailed(true) : setThumbnailFailed(true))}
+            />
+          )
+        : oversized
+          ? "Too large"
+          : status === "pending"
+            ? "3D"
+            : "Unavailable"}
     </span>
   );
 }

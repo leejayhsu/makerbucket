@@ -11,7 +11,7 @@ Goal: run a lightweight 3D-print model library on the existing homeserver. A fam
 | Library | One shared catalog. A model has a title, optional notes and category, zero or more tags, and one or more STL, 3MF, or STEP/STP files with optional picture and text attachments. Start with flat categories and use tags for cross-cutting groups. |
 | Originals | Store files on disk under generated keys. Retain their original names as metadata and stream uploads and downloads. |
 | Frontend | React 19+, TypeScript, Vite 8 with Rolldown, the official React plugin, Oxlint, Oxfmt, and Tailwind CSS 4.2+. Use `@fluxui-dev/react` and `FluxProvider` as described in the [Vite installation guide](https://fluxui.dev/react/docs/installation). |
-| 3D | Lazy-load Three.js and each format loader in the browser. Tessellate STEP in a disposable worker with Open CASCADE WebAssembly. Keep preview work off the server. |
+| 3D | Lazy-load Three.js and each format loader for interactive viewing. Tessellate STEP in a disposable browser worker with Open CASCADE WebAssembly. Serve persistent static card thumbnails from SQLite. |
 | AI | Optional, on-demand requests to one explicitly configured OpenAI-compatible endpoint; favor an existing local or LAN endpoint if available. Makerbucket does not ship or start a model server. |
 
 ## Implementation checklist
@@ -51,11 +51,11 @@ Thingport's reference points are `frontend/src/components/media/ModelViewer/inde
 - [x] Verify standard 3MF and STEP/STP previews and that STEP WebAssembly only loads on demand.
 - [x] Render on demand and release geometry, material, controls, and renderer resources when leaving the viewer or switching parts.
 - [x] Verify binary and ASCII models, multipart navigation, malformed and oversized meshes, and the unsupported-WebGL fallback in Chromium. Verify that downloads stay available when rendering fails.
-- [x] Render card thumbnails for visible models using a bounded, sequential browser queue and a bounded cache. Show placeholders for failed or oversized previews. Give the active viewer priority over thumbnail work.
+- [x] Generate static card thumbnails in a sequential server-side worker, queue uploads and replacements in SQLite, and backfill existing models on upgrade. Show placeholders for failed or oversized previews.
 - [x] Prefer the first picture attachment within the preview limit on library cards, falling back to the 3D thumbnail if the picture is missing or fails to load.
 - [x] Let users choose an eligible picture as a shared card cover or switch back to automatic selection.
 
-Visible cards use existing PNG, JPEG, WebP, or GIF attachments up to 24 MiB. A manual cover references an existing attachment without changing file order; automatic selection uses the first eligible picture in file order. The browser decodes the original picture, so memory depends on its dimensions; cards remove the image when they leave the viewport and the app does not cache decoded photos. The 3D fallback uses each model’s first 3D part and the same limits as the interactive viewer. One 3D thumbnail at a time loads in the foreground library, with no renderer kept between jobs. The current page caches up to 24 small 240 × 160 snapshots or failures in browser memory, with no server-side rendering or storage.
+Visible cards use existing PNG, JPEG, WebP, or GIF attachments up to 24 MiB. A manual cover references an existing attachment without changing file order; automatic selection uses the first eligible picture in file order. The browser decodes the original picture, so memory depends on its dimensions; cards remove the image when they leave the viewport and the app does not cache decoded photos. The 3D thumbnail uses the first 3D part up to 24 MiB and is stored as a 240 × 160 PNG of at most 256 KiB in SQLite. A Tokio worker sleeps when the durable queue is empty and launches one short-lived render process at a time using the same binary. A job times out after 35 seconds, and the render process has a 384 MiB virtual-memory limit on Linux. Failed jobs leave a placeholder or cover photo. Interactive viewing remains available through the browser's format loaders.
 
 ### 4. Add AI-assisted organization
 

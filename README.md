@@ -113,7 +113,9 @@ For a complete backup, stop Makerbucket and copy both directories together (or c
 
 ## Scope
 
-The Three.js viewer supports orbit, pan, zoom, and reset. It handles binary and ASCII STL, standard 3MF models, and STEP/STP geometry. STEP tessellation runs in a browser worker and loads WebAssembly only when needed. As library cards scroll into view, **Photos first** shows the chosen cover or the first PNG, JPEG, WebP, or GIF attachment within the 24 MiB preview limit. If the picture is missing or fails to load, the card previews the first 3D part. Use **Model cards** in the library toolbar to choose **3D renders first**, which shows the cover when the render is unavailable. The choice is saved in this browser. Cards show a placeholder when neither preview is available. Files over 24 MiB, overly complex models, and 3MF projects with unsupported slicer features can still be downloaded as originals.
+The Three.js viewer supports orbit, pan, zoom, and reset. It handles binary and ASCII STL, standard 3MF models, and STEP/STP geometry. STEP tessellation in the viewer runs in a browser worker and loads WebAssembly only when needed.
+
+Library cards load static images as they scroll into view. **Photos first** shows the chosen cover or the first eligible PNG, JPEG, WebP, or GIF attachment, with a thumbnail of the first 3D part as fallback. **3D renders first** reverses that preference. The choice is saved in this browser. Makerbucket generates thumbnails one at a time in the background after upload and for existing models on upgrade. Thumbnails are saved in SQLite and shared across devices. Files over 24 MiB and models too complex or unsupported for thumbnail rendering show a cover or placeholder. Originals remain downloadable.
 
 Makerbucket has no accounts or sign-in. Website import and playlist syncing, OpenSCAD, mesh editing, and AI-assisted design are outside the project scope.
 
@@ -123,7 +125,7 @@ Makerbucket has no accounts or sign-in. Website import and playlist syncing, Ope
 - **UI:** React 19+, TypeScript, Vite 8 with Rolldown and the official React plugin, and [Flux UI for React](https://fluxui.dev/react/docs/installation) with Tailwind CSS 4.2+. Three.js loads when needed for previews.
 - **Homeserver:** One Rust service serves both the API and the built frontend on a configurable address and port. No nginx, Node.js runtime, or separate database service is needed.
 
-The deployment goal is low idle RAM: stream files, render 3D previews in the browser, and run AI only on request through an explicitly configured endpoint.
+The deployment goal is low idle RAM: stream files, render interactive previews in the browser, run thumbnail rendering only when work is queued, and run AI only on request through an explicitly configured endpoint.
 
 ## Frontend development
 

@@ -2,6 +2,7 @@ pub mod archive;
 pub mod organization;
 pub mod storage;
 pub mod tag_merge;
+pub mod thumbnails;
 
 use axum::{
     Json,
@@ -26,7 +27,7 @@ use tempfile::TempDir;
 use tokio::{
     fs,
     io::AsyncWriteExt,
-    sync::{RwLock, Semaphore},
+    sync::{Notify, RwLock, Semaphore},
 };
 use tokio_util::io::ReaderStream;
 
@@ -49,6 +50,7 @@ pub struct AppState {
     pub upload_slots: Semaphore,
     pub archive_slots: Arc<Semaphore>,
     pub storage_cleanup: Arc<RwLock<()>>,
+    pub thumbnail_work: Notify,
     pub ai: Option<organization::Ai>,
 }
 
@@ -204,6 +206,8 @@ pub struct ModelSummary {
     #[sqlx(json)]
     preview_file: Option<ModelFile>,
     preview_image_id: Option<i64>,
+    thumbnail_id: Option<i64>,
+    thumbnail_status: String,
     #[sqlx(json)]
     category: Option<Category>,
     #[sqlx(json)]
@@ -666,11 +670,15 @@ pub async fn list(
                  SELECT f.id FROM files f WHERE f.model_id = m.id
                    AND f.size <= {MAX_IMAGE_PREVIEW_BYTES} AND {IMAGE_PREVIEW_TYPES}
                  ORDER BY f.position LIMIT 1
-             )) AS preview_image_id,
+              )) AS preview_image_id,
+              thumb.id AS thumbnail_id,
+              CASE WHEN thumb.finished = 0 THEN 'pending' WHEN thumb.png IS NOT NULL THEN 'ready'
+                   ELSE 'unavailable' END AS thumbnail_status,
              CASE WHEN c.id IS NULL THEN 'null' ELSE json_object('id', c.id, 'name', c.name) END AS category,
              (SELECT json_group_array(tag ORDER BY tag) FROM model_tags WHERE model_id = m.id) AS tags
          FROM models m LEFT JOIN categories c ON c.id = m.category_id
-         LEFT JOIN model_covers cover ON cover.model_id = m.id
+          LEFT JOIN model_covers cover ON cover.model_id = m.id
+          LEFT JOIN thumbnails thumb ON thumb.model_id = m.id
          WHERE (?1 = '' OR instr(lower(m.title), lower(?1)) > 0
              OR instr(lower(m.notes), lower(?1)) > 0 OR instr(c.name_key, ?2) > 0 OR EXISTS (
                  SELECT 1 FROM files f WHERE f.model_id = m.id AND instr(lower(f.name), lower(?1)) > 0
@@ -1004,8 +1012,15 @@ pub async fn delete_file(
     .fetch_one(&mut *transaction)
     .await?;
     queue_storage_deletion(&mut *transaction, &path, false).await?;
-    transaction.commit().await?;
-    finish_storage_deletion(state, path, false).await?;
+    tokio::spawn(async move {
+        thumbnails::enqueue(&mut transaction, &id).await?;
+        transaction.commit().await?;
+        state.thumbnail_work.notify_one();
+        clean_deleted_storage(&state, &path, false).await;
+        Ok::<_, sqlx::Error>(())
+    })
+    .await
+    .map_err(ApiError::internal)??;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1297,6 +1312,7 @@ pub async fn upload(
         .execute(&mut *transaction)
         .await?;
     insert_files(&mut transaction, &id, 0, None, received).await?;
+    thumbnails::enqueue(&mut transaction, &id).await?;
     let files = model_files(&id, &mut transaction).await?;
     directory.commit(transaction).await?;
     Ok((
@@ -1517,11 +1533,14 @@ impl UploadDirectory {
     async fn commit(mut self, mut transaction: Transaction<'static, Sqlite>) -> Result<()> {
         clear_storage_deletion(&mut *transaction, &self.relative).await?;
         let directory = self.directory.take().unwrap();
+        let state = self.state.clone();
         // Keep the originals before attempting the commit. The catalog entries
         // and cleanup record change together even if the request is cancelled.
         tokio::spawn(async move {
             let _path = directory.keep();
-            transaction.commit().await
+            transaction.commit().await?;
+            state.thumbnail_work.notify_one();
+            Ok::<_, sqlx::Error>(())
         })
         .await
         .map_err(ApiError::internal)?
@@ -1610,6 +1629,7 @@ mod cover_tests {
             upload_slots: Semaphore::new(2),
             archive_slots: Arc::new(Semaphore::new(1)),
             storage_cleanup: Arc::new(RwLock::new(())),
+            thumbnail_work: Notify::new(),
             ai: None,
         });
         let set = |file_id| {
@@ -1723,6 +1743,7 @@ mod storage_tests {
             upload_slots: Semaphore::new(2),
             archive_slots: Arc::new(Semaphore::new(1)),
             storage_cleanup: Arc::new(RwLock::new(())),
+            thumbnail_work: Notify::new(),
             ai: None,
         });
         let model = UploadDirectory::create(state.clone(), None)
