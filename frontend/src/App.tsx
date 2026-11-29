@@ -1551,29 +1551,31 @@ function ModelPage({ id }: { id: string }) {
         <a className="text-link" href="/">
           ← Back to library
         </a>
-        <h1>{data?.title ?? "Model details"}</h1>
-        {data && (
-          <div className="part-actions">
-            <Button
-              type="button"
-              variant="ghost"
-              color={data.favorite ? "red" : undefined}
-              icon={HeartIcon}
-              iconVariant={data.favorite ? "solid" : "outline"}
-              aria-pressed={data.favorite}
-              tooltip="Favorite"
-              disabled={savingFavorite}
-              onClick={() => void setFavorite(!data.favorite)}
-            />
-            <Button
-              href="#model-details"
-              variant="ghost"
-              icon={PencilSquareIcon}
-              iconVariant="outline"
-              tooltip="Edit details"
-            />
-          </div>
-        )}
+        <div className="flex items-center gap-3">
+          <h1 className="min-w-0">{data?.title ?? "Model details"}</h1>
+          {data && (
+            <div className="flex shrink-0 gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                color={data.favorite ? "red" : undefined}
+                icon={HeartIcon}
+                iconVariant={data.favorite ? "solid" : "outline"}
+                aria-pressed={data.favorite}
+                tooltip="Favorite"
+                disabled={savingFavorite}
+                onClick={() => void setFavorite(!data.favorite)}
+              />
+              <Button
+                href="#model-details"
+                variant="ghost"
+                icon={PencilSquareIcon}
+                iconVariant="outline"
+                tooltip="Edit details"
+              />
+            </div>
+          )}
+        </div>
         {favoriteError && (
           <p className="error" role="alert">
             {favoriteError}
