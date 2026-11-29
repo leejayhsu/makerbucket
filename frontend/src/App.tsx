@@ -17,7 +17,6 @@ import {
   Textarea,
 } from "@fluxui-dev/react";
 import {
-  ArrowDownOnSquareIcon,
   ArrowDownTrayIcon,
   Bars2Icon,
   CheckIcon,
@@ -1818,7 +1817,7 @@ function ModelPage({ id }: { id: string }) {
                 ref={titleButton}
                 type={editingTitle ? "submit" : "button"}
                 variant="ghost"
-                icon={editingTitle ? ArrowDownOnSquareIcon : PencilSquareIcon}
+                icon={editingTitle ? CheckIcon : PencilSquareIcon}
                 iconVariant="outline"
                 tooltip={editingTitle ? "Save model name" : "Edit model name"}
                 aria-disabled={savingTitle || locked}

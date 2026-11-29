@@ -33,11 +33,12 @@
     align-items: center;
     gap: 0.5rem;
   }
-  .model-heading-title {
+  .page-heading .model-heading-title {
     position: relative;
     flex: 1;
     min-width: 0;
     height: 1.5em;
+    font-size: clamp(1.25rem, 3vw, 1.75rem);
     line-height: 1.5;
     white-space: pre;
   }
@@ -55,11 +56,7 @@
     padding: 0;
     font: inherit;
     letter-spacing: inherit;
-    border-radius: 0.25rem;
-    outline: 1px solid #9aaeb5;
-  }
-  .model-heading-input:focus {
-    outline: 2px solid #14665a;
+    outline: none;
   }
   .model-heading-actions {
     flex-shrink: 0;
