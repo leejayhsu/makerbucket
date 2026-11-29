@@ -22,3 +22,7 @@ Do not underline text links, including on hover or focus. Use color or a backgro
 Prefer icons over visible text for actions with widely recognized symbols, such as a heart for favorites, a pencil for edit, a download arrow, or a trash can for delete. Use Flux UI icons and give icon-only controls an accessible name and a tooltip on hover and keyboard focus. Keep visible text for actions whose icon would be ambiguous.
 
 Add future frontend design preferences here as they are established.
+
+## Destructive confirmations
+
+Use the [Flux UI React `Modal` confirmation pattern](https://fluxui.dev/react/components/modal#confirmation) for destructive actions. Explain what will be deleted, provide a Cancel button and a clearly labeled danger button, and avoid native `window.confirm` dialogs.

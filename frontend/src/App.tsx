@@ -6,16 +6,21 @@ import {
   Button,
   Dropdown,
   Header,
+  Heading,
   Input,
+  Modal,
   Navbar,
   Separator,
   Sidebar,
   Spacer,
+  Text,
   Textarea,
 } from "@fluxui-dev/react";
 import {
+  ArrowDownOnSquareIcon,
   ArrowDownTrayIcon,
   Bars2Icon,
+  CheckIcon,
   ChevronDownIcon,
   FolderIcon,
   HeartIcon,
@@ -26,7 +31,7 @@ import {
   TrashIcon,
   XMarkIcon,
 } from "@fluxui-dev/react/icons";
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState, type FormEvent } from "react";
 import { CardThumbnail } from "./CardThumbnail";
 import { previewByteLimit } from "./previewLimits";
 import { ThumbnailQueue } from "./thumbnailQueue";
@@ -47,6 +52,9 @@ type ModelMetadata = {
   category: Category | null;
 };
 type Model = ModelMetadata & { favorite: boolean; files: ModelFile[] };
+type MetadataChange = Partial<Pick<ModelMetadata, "title" | "notes" | "tags">> & {
+  category_id?: number | null;
+};
 type ModelSummary = {
   id: string;
   title: string;
@@ -957,34 +965,6 @@ function TagMerge({
   );
 }
 
-function TagEditor({
-  initialTags,
-  disabled,
-  onChange,
-}: {
-  initialTags: string[];
-  disabled: boolean;
-  onChange: () => void;
-}) {
-  const [tags, setTags] = useState(initialTags);
-  return (
-    <>
-      {tags.map((tag) => (
-        <input key={tag} type="hidden" name="tags" value={tag} />
-      ))}
-      <TagPicker
-        id="model-tags"
-        tags={tags}
-        disabled={disabled}
-        onChange={(next) => {
-          setTags(next);
-          onChange();
-        }}
-      />
-    </>
-  );
-}
-
 function TagPicker({
   id,
   tags,
@@ -1079,7 +1059,7 @@ function TagPicker({
           "Models must have all selected tags."
         ) : (
           <>
-            Select up to 20 existing tags. Use Save details to apply your changes.{" "}
+            Select up to 20 existing tags.{" "}
             <a className="text-link" href="/tags">
               Manage tags
             </a>
@@ -1096,31 +1076,26 @@ function TagPicker({
 }
 
 function CategoryEditor({
-  initialCategory,
+  category,
   disabled,
   onChange,
   suggestion = false,
 }: {
-  initialCategory: Category | null;
+  category: Category | null;
   disabled: boolean;
   onChange: (category: Category | null) => void;
   suggestion?: boolean;
 }) {
-  const [category, setCategory] = useState(initialCategory);
   const fieldId = suggestion ? "suggested-category" : "model-category";
   return (
     <>
-      <input type="hidden" name="category_id" value={category?.id ?? ""} />
       <CategoryPicker
         id={fieldId}
         label={suggestion ? "Suggested category" : "Category"}
         category={category}
         disabled={disabled}
         helpId={`${fieldId}-help`}
-        onChange={(next) => {
-          setCategory(next);
-          onChange(next);
-        }}
+        onChange={onChange}
       />
       <p className="field-help" id={`${fieldId}-help`}>
         {suggestion ? (
@@ -1131,7 +1106,7 @@ function CategoryEditor({
           )
         ) : (
           <>
-            Choose one category and save your changes.{" "}
+            Choose one category.{" "}
             <a className="text-link" href="/categories">
               Manage categories
             </a>
@@ -1330,7 +1305,7 @@ function ModelOrganization({
             Review the suggestion before applying. Your existing tags will stay on this model.
           </p>
           <CategoryEditor
-            initialCategory={draft.category}
+            category={category}
             disabled={blocked || stale}
             suggestion
             onChange={setCategory}
@@ -1382,11 +1357,6 @@ function ModelOrganization({
           </div>
         </form>
       )}
-      {dirty && (
-        <p className="field-help">
-          Save your changes to model details before using AI organization.
-        </p>
-      )}
       {applied && <p role="status">Organization applied.</p>}
       {error && (
         <p className="error" role="alert">
@@ -1399,138 +1369,115 @@ function ModelOrganization({
 
 function ModelDetails({
   model,
+  busy,
+  locked,
+  titleDirty,
+  saveMetadata,
+  onApplying,
   onSave,
 }: {
   model: ModelMetadata;
+  busy: boolean;
+  locked: boolean;
+  titleDirty: boolean;
+  saveMetadata: (change: MetadataChange) => Promise<boolean>;
+  onApplying: (applying: boolean) => void;
   onSave: (value: ModelMetadata) => void;
 }) {
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [dirty, setDirty] = useState(false);
-  const [applying, setApplying] = useState(false);
+  const [notesDraft, setNotesDraft] = useState<string>();
+  const notes = notesDraft ?? model.notes;
+  const [notesSaved, setNotesSaved] = useState(false);
+  const [notesError, setNotesError] = useState("");
   const [error, setError] = useState("");
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState("");
-  const busy = saving || deleting || applying;
 
-  function edited() {
-    setSaved(false);
-    setDirty(true);
-  }
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    const fields = new FormData(event.currentTarget);
-    const tags = fields.getAll("tags");
-    const categoryId = fields.get("category_id");
-    setSaving(true);
-    setSaved(false);
+  async function saveLabels(change: MetadataChange) {
     setError("");
     try {
-      const metadata = await request<ModelMetadata>(`/api/models/${model.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: fields.get("title"),
-          notes: fields.get("notes"),
-          tags,
-          category_id: categoryId ? Number(categoryId) : null,
-          revision: model.revision,
-        }),
-      });
-      onSave(metadata);
-      setSaved(true);
-      setDirty(false);
+      await saveMetadata(change);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Saving failed.");
-    } finally {
-      setSaving(false);
     }
   }
 
-  async function deleteModel() {
-    if (!window.confirm(`Permanently delete “${model.title}” and all its files and attachments?`)) {
-      return;
-    }
-    setDeleting(true);
-    setDeleteError("");
-    try {
-      await checkedRequest(`/api/models/${model.id}`, { method: "DELETE" });
-      window.location.replace("/");
-    } catch (failure) {
-      setDeleteError(failure instanceof Error ? failure.message : "Could not delete the model.");
-      setDeleting(false);
-    }
-  }
+  const saveNotes = useEffectEvent((value: string) => saveMetadata({ notes: value.trim() }));
+  useEffect(() => {
+    if (notesDraft === undefined || locked) return;
+    let superseded = false;
+    const debounce = window.setTimeout(async () => {
+      try {
+        if ((await saveNotes(notesDraft)) && !superseded) {
+          setNotesSaved(true);
+        }
+      } catch (failure) {
+        if (!superseded) {
+          setNotesError(failure instanceof Error ? failure.message : "Could not save notes.");
+        }
+      }
+    }, 1000);
+    return () => {
+      superseded = true;
+      window.clearTimeout(debounce);
+    };
+  }, [notesDraft, locked]);
+  useEffect(() => {
+    if (!notesSaved) return;
+    const hideCheck = window.setTimeout(() => setNotesSaved(false), 1000);
+    return () => window.clearTimeout(hideCheck);
+  }, [notesSaved]);
 
   return (
     <section id="model-details" className="panel metadata-panel" aria-labelledby="metadata-heading">
       <h2 id="metadata-heading">Model details</h2>
-      <form key={model.revision} onSubmit={submit}>
-        <label htmlFor="model-title">Model name</label>
-        <Input
-          id="model-title"
-          name="title"
-          defaultValue={model.title}
-          maxLength={160}
-          required
-          disabled={busy}
-          onChange={edited}
-        />
-        <label htmlFor="model-notes">Notes</label>
+      <div className="metadata-fields">
+        <div className="notes-heading">
+          <label htmlFor="model-notes">Notes</label>
+          <span className="notes-saved" data-visible={notesSaved} role="status">
+            <CheckIcon className="size-5" aria-hidden="true" />
+            {notesSaved && <span className="sr-only">Notes saved.</span>}
+          </span>
+        </div>
         <Textarea
           id="model-notes"
-          name="notes"
-          defaultValue={model.notes}
+          value={notes}
           maxLength={4000}
           rows={4}
           placeholder="Print settings, material, or anything you want to remember"
-          disabled={busy}
-          onChange={edited}
+          disabled={locked}
+          onChange={(event) => {
+            setNotesDraft(event.target.value);
+            setNotesSaved(false);
+            setNotesError("");
+          }}
         />
-        <CategoryEditor initialCategory={model.category} disabled={busy} onChange={edited} />
-        <TagEditor initialTags={model.tags} disabled={busy} onChange={edited} />
-        <div className="part-actions">
-          <Button variant="primary" type="submit" disabled={busy}>
-            {saving ? "Saving…" : "Save details"}
-          </Button>
-          {saved && <p role="status">Details saved.</p>}
-        </div>
+        {notesError && (
+          <p className="error" role="alert">
+            {notesError}
+          </p>
+        )}
+        <CategoryEditor
+          category={model.category}
+          disabled={busy}
+          onChange={(category) => void saveLabels({ category_id: category?.id ?? null })}
+        />
+        <TagPicker
+          id="model-tags"
+          tags={model.tags}
+          disabled={busy}
+          onChange={(tags) => void saveLabels({ tags })}
+        />
         {error && (
           <p className="error" role="alert">
             {error}
           </p>
         )}
-      </form>
+      </div>
       <ModelOrganization
         model={model}
         busy={busy}
-        dirty={dirty}
-        onApplying={setApplying}
-        onSave={(metadata) => {
-          setSaved(false);
-          onSave(metadata);
-        }}
+        dirty={titleDirty || notes.trim() !== model.notes}
+        onApplying={onApplying}
+        onSave={onSave}
       />
-      <div className="model-delete">
-        {deleteError && (
-          <p className="error" role="alert">
-            {deleteError}
-          </p>
-        )}
-        <Button
-          type="button"
-          variant="ghost"
-          color="red"
-          icon={TrashIcon}
-          iconVariant="outline"
-          tooltip="Delete model"
-          loading={deleting}
-          disabled={busy}
-          onClick={deleteModel}
-        />
-      </div>
     </section>
   );
 }
@@ -1686,6 +1633,19 @@ function AppendFiles({
 
 function ModelPage({ id }: { id: string }) {
   const { data, error, setData } = useResource<Model>(`/api/models/${id}`);
+  const savedMetadata = useRef<ModelMetadata>(undefined);
+  const metadataQueue = useRef(Promise.resolve());
+  const [metadataWrites, setMetadataWrites] = useState(0);
+  const [applying, setApplying] = useState(false);
+  const [titleDraft, setTitleDraft] = useState<string>();
+  const [savingTitle, setSavingTitle] = useState(false);
+  const [titleError, setTitleError] = useState("");
+  const titleInput = useRef<HTMLInputElement>(null);
+  const titleButton = useRef<HTMLButtonElement>(null);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const [savingFavorite, setSavingFavorite] = useState(false);
   const [favoriteError, setFavoriteError] = useState("");
   const [selected, setSelected] = useState<number>();
@@ -1695,6 +1655,80 @@ function ModelPage({ id }: { id: string }) {
   const parts = data?.files.filter((file) => fileKind(file.name) === "3D") ?? [];
   const onlyPartId = parts.length === 1 ? parts[0].id : undefined;
   const activeFile = data?.files.find((file) => file.id === selected) ?? parts[0] ?? data?.files[0];
+  const editingTitle = titleDraft !== undefined;
+  const locked = applying || deleting;
+  const metadataBusy = locked || metadataWrites > 0;
+
+  function updateMetadata(metadata: ModelMetadata) {
+    savedMetadata.current = metadata;
+    setData((current) => current && { ...current, ...metadata });
+  }
+
+  async function saveMetadata(change: MetadataChange) {
+    setMetadataWrites((count) => count + 1);
+    // Each write uses the last acknowledged revision and leaves unrelated drafts alone.
+    const write = metadataQueue.current.then(async () => {
+      const current = savedMetadata.current ?? data;
+      if (!current) return false;
+      if (change.notes === current.notes || change.title === current.title) return false;
+      const metadata = await request<ModelMetadata>(`/api/models/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: current.title,
+          notes: current.notes,
+          revision: current.revision,
+          ...change,
+        }),
+      });
+      updateMetadata(metadata);
+      return true;
+    });
+    metadataQueue.current = write.then(
+      () => undefined,
+      () => undefined,
+    );
+    try {
+      return await write;
+    } finally {
+      setMetadataWrites((count) => count - 1);
+    }
+  }
+
+  async function saveTitle(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (titleDraft === undefined || savingTitle || locked) return;
+    const title = titleDraft.trim();
+    if (!title) {
+      setTitleError("Enter a model name.");
+      titleInput.current?.focus();
+      return;
+    }
+    setSavingTitle(true);
+    setTitleError("");
+    try {
+      await saveMetadata({ title });
+      setTitleDraft(undefined);
+      titleButton.current?.focus();
+    } catch (failure) {
+      setTitleError(failure instanceof Error ? failure.message : "Could not save the model name.");
+    } finally {
+      setSavingTitle(false);
+    }
+  }
+
+  async function deleteModel() {
+    if (metadataBusy) return;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await checkedRequest(`/api/models/${id}`, { method: "DELETE" });
+      window.location.replace("/");
+    } catch (failure) {
+      setDeleteError(failure instanceof Error ? failure.message : "Could not delete the model.");
+      setDeleting(false);
+    }
+  }
 
   async function setFavorite(favorite: boolean) {
     setSavingFavorite(true);
@@ -1738,6 +1772,9 @@ function ModelPage({ id }: { id: string }) {
   useEffect(() => {
     if (data) document.title = `${data.title} · Makerbucket`;
   }, [data]);
+  useEffect(() => {
+    if (editingTitle) titleInput.current?.focus();
+  }, [editingTitle]);
 
   return (
     <>
@@ -1745,10 +1782,52 @@ function ModelPage({ id }: { id: string }) {
         <a className="text-link" href="/">
           ← Back to library
         </a>
-        <div className="flex items-center gap-3">
-          <h1 className="min-w-0">{data?.title ?? "Model details"}</h1>
-          {data && (
-            <div className="flex shrink-0 gap-2">
+        {data ? (
+          <form className="model-heading" onSubmit={saveTitle}>
+            <h1 className="model-heading-title">
+              {editingTitle ? (
+                <input
+                  ref={titleInput}
+                  className="model-heading-input"
+                  aria-label="Model name"
+                  aria-invalid={Boolean(titleError)}
+                  aria-describedby={titleError ? "model-title-error" : undefined}
+                  value={titleDraft}
+                  maxLength={160}
+                  required
+                  readOnly={savingTitle || locked}
+                  onChange={(event) => {
+                    setTitleDraft(event.target.value);
+                    setTitleError("");
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && !savingTitle) {
+                      event.preventDefault();
+                      setTitleDraft(undefined);
+                      setTitleError("");
+                      titleButton.current?.focus();
+                    }
+                  }}
+                />
+              ) : (
+                <span title={data.title}>{data.title.replace(/[\r\n]/g, "")}</span>
+              )}
+            </h1>
+            <div className="model-heading-actions">
+              <Button
+                ref={titleButton}
+                type={editingTitle ? "submit" : "button"}
+                variant="ghost"
+                icon={editingTitle ? ArrowDownOnSquareIcon : PencilSquareIcon}
+                iconVariant="outline"
+                tooltip={editingTitle ? "Save model name" : "Edit model name"}
+                aria-disabled={savingTitle || locked}
+                onClick={(event) => {
+                  if (editingTitle) return;
+                  event.preventDefault();
+                  if (!locked) setTitleDraft(data.title);
+                }}
+              />
               <Button
                 type="button"
                 variant="ghost"
@@ -1757,19 +1836,33 @@ function ModelPage({ id }: { id: string }) {
                 iconVariant={data.favorite ? "solid" : "outline"}
                 aria-pressed={data.favorite}
                 tooltip="Favorite"
-                disabled={savingFavorite}
+                disabled={savingFavorite || deleting}
                 onClick={() => void setFavorite(!data.favorite)}
               />
               <Button
-                href="#model-details"
+                ref={deleteButton}
+                type="button"
                 variant="ghost"
-                icon={PencilSquareIcon}
+                color="red"
+                icon={TrashIcon}
                 iconVariant="outline"
-                tooltip="Edit details"
+                tooltip="Delete model"
+                disabled={metadataBusy}
+                onClick={() => {
+                  setDeleteError("");
+                  setConfirmDelete(true);
+                }}
               />
             </div>
-          )}
-        </div>
+          </form>
+        ) : (
+          <h1>Model details</h1>
+        )}
+        {titleError && (
+          <p id="model-title-error" className="error" role="alert">
+            {titleError}
+          </p>
+        )}
         {favoriteError && (
           <p className="error" role="alert">
             {favoriteError}
@@ -1783,14 +1876,62 @@ function ModelPage({ id }: { id: string }) {
       )}
       {!data && !error && <p role="status">Loading model…</p>}
       {data && (
+        <Modal
+          open={confirmDelete}
+          onOpenChange={setConfirmDelete}
+          finalFocus={deleteButton}
+          aria-labelledby="delete-model-heading"
+          aria-describedby="delete-model-description"
+          closable={!deleting}
+          dismissible={!deleting}
+          escapable={!deleting}
+          className="w-96 max-w-full"
+        >
+          <div className="space-y-6">
+            <div>
+              <Heading id="delete-model-heading" size="lg">
+                Delete model?
+              </Heading>
+              <Text id="delete-model-description" className="mt-2 wrap-anywhere">
+                Permanently delete “{data.title}” and all its files and attachments?
+              </Text>
+            </div>
+            {deleteError && (
+              <p className="error" role="alert">
+                {deleteError}
+              </p>
+            )}
+            <div className="flex gap-2">
+              <Spacer />
+              <Modal.Close>
+                <Button variant="ghost" disabled={deleting}>
+                  Cancel
+                </Button>
+              </Modal.Close>
+              <Button
+                variant="danger"
+                disabled={metadataBusy}
+                loading={deleting}
+                onClick={() => void deleteModel()}
+              >
+                Delete model
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {data && (
         <div className="columns">
           <div className="model-main">
             {activeFile && <FilePreview key={activeFile.id} file={activeFile} />}
             <ModelDetails
               model={data}
-              onSave={(fields) => {
-                setData((current) => current && { ...current, ...fields });
-              }}
+              busy={metadataBusy}
+              locked={locked}
+              titleDirty={editingTitle && titleDraft.trim() !== data.title}
+              saveMetadata={saveMetadata}
+              onApplying={setApplying}
+              onSave={updateMetadata}
             />
           </div>
           <section className="panel parts-panel" aria-label="Files and attachments">

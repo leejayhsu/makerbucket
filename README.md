@@ -10,7 +10,9 @@ On a model page, use **Download all as ZIP** to save all parts and attachments t
 
 Select the heart on a model page to add or remove a shared favorite. In the model library, open **Filters** to show only favorites, choose a category, or select tags. Models must have all selected tags. Open search with the magnifying glass in the header. You can bookmark the library with its search, filters, and sort settings.
 
-Use the trash can next to a part or attachment to remove it from a model. Each model must keep at least one 3D file. To remove an entire model, use the trash can at the bottom right of **Model details**. This permanently deletes its parts and attachments and leaves shared tags and categories available for other models.
+Use the pencil next to the model title to rename it, then click Save or press Enter. Notes save after one second of inactivity, and tag and category changes save as soon as you select or remove them.
+
+Use the trash can next to a part or attachment to remove it from a model. Each model must keep at least one 3D file. To remove an entire model, use the trash can next to the heart in the page heading. This permanently deletes its parts and attachments and leaves shared tags and categories available for other models.
 
 On **Tags**, choose **Start a tag merge**, pick an existing tag to keep and up to 24 source tags, then choose **Review merge**. The review lists which tags will be deleted and how many distinct models will have the kept tag. Confirming replaces the source tags across the shared library without deleting any models or files or changing categories. A merge cannot be undone.
 
