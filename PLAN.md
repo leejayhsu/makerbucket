@@ -16,7 +16,7 @@ Goal: run a lightweight 3D-print model library on the existing homeserver. A fam
 
 ## Implementation checklist
 
-The prototype gets a file from disk into the 3D viewer first. The next library priority is individual file deletion.
+The prototype gets a file from disk into the 3D viewer first. The next preview priority is library card thumbnails.
 
 ### 1. Scaffold the app
 
@@ -36,7 +36,8 @@ The prototype gets a file from disk into the 3D viewer first. The next library p
 - [x] Add model renaming and searchable notes. Verify migration of an existing library and that a stale edit cannot overwrite a newer save.
 - [x] Append parts and attachments to existing models, publishing a whole batch together and enforcing the per-model file limit across concurrent appends.
 - [x] Delete models and their files. Retry interrupted model directory cleanup when the service starts.
-- [ ] Delete individual files. Reclaim unreferenced upload directories left by process crashes.
+- [x] Delete individual parts and attachments, keeping at least one 3D file per model and retrying interrupted file cleanup on startup.
+- [ ] Reclaim unreferenced upload directories left by process crashes.
 - [x] Add manual model tags, tag search, and a browsable list of tags with exact library filtering.
 - [x] Manage the shared tag catalog and autocomplete existing tags when assigning them to a model.
 - [x] Add categories; let users manage them without AI and search or filter by them, including browsing uncategorized models.

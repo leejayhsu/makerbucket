@@ -284,6 +284,9 @@
   .part-actions {
     margin-block-start: 0.45rem;
   }
+  .part .part-actions {
+    flex-wrap: wrap;
+  }
   .append-files {
     border-top: 1px solid #dce5e8;
     padding-block-start: 0.75rem;
@@ -343,7 +346,7 @@
   }
   @media (max-width: 48rem) {
     .columns {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 }

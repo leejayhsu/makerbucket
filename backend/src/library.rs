@@ -110,6 +110,7 @@ type Result<T> = std::result::Result<T, ApiError>;
 
 const MODEL_NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND, "Model not found.");
 const FILE_NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND, "File not found.");
+const FILE_STORAGE_PATH: &str = "COALESCE(storage_path, CAST(position AS TEXT))";
 
 pub struct ApiError(StatusCode, &'static str);
 
@@ -618,52 +619,126 @@ pub async fn delete_model(
     // Record the directory in the same transaction that removes its catalog
     // entry. A crash can leave cleanup pending, but can't leave a visible model
     // pointing at files this deletion removed.
-    sqlx::query("INSERT INTO pending_model_deletions (model_id) VALUES (?)")
-        .bind(&id)
-        .execute(&mut *transaction)
-        .await?;
+    queue_storage_deletion(&mut transaction, &id, true).await?;
     transaction.commit().await?;
-    clean_deleted_model(&state, &id).await;
+    clean_deleted_storage(&state, &id, true).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn resume_model_deletions(state: &AppState) -> std::result::Result<(), sqlx::Error> {
+pub async fn delete_file(
+    State(state): SharedState,
+    Path((id, file_id)): Path<(String, i64)>,
+    headers: HeaderMap,
+) -> Result<StatusCode> {
+    require_same_origin(&headers)?;
+    // Serialize the last-part check with every append and deletion.
+    let mut transaction = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let files = model_files(&id, &mut transaction).await?;
+    let target = files
+        .iter()
+        .find(|file| file.id == file_id)
+        .ok_or(FILE_NOT_FOUND)?;
+    if is_geometry(&target.name)
+        && !files
+            .iter()
+            .any(|file| file.id != file_id && is_geometry(&file.name))
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Keep at least one 3D file, or delete the entire model.",
+        ));
+    }
+
+    let path: String = sqlx::query_scalar(&format!(
+        "DELETE FROM files WHERE id = ? RETURNING model_id || '/' || {FILE_STORAGE_PATH}"
+    ))
+    .bind(file_id)
+    .fetch_one(&mut *transaction)
+    .await?;
+    queue_storage_deletion(&mut transaction, &path, false).await?;
+    transaction.commit().await?;
+    clean_deleted_storage(&state, &path, false).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn is_geometry(name: &str) -> bool {
+    FileFormat::from_name(name).is_some_and(|format| format.is_geometry())
+}
+
+async fn queue_storage_deletion(
+    transaction: &mut SqliteConnection,
+    path: &str,
+    is_directory: bool,
+) -> Result<()> {
+    sqlx::query("INSERT INTO pending_storage_deletions (path, is_directory) VALUES (?, ?)")
+        .bind(path)
+        .bind(is_directory)
+        .execute(transaction)
+        .await?;
+    Ok(())
+}
+
+pub async fn resume_storage_deletions(state: &AppState) -> std::result::Result<(), sqlx::Error> {
     let mut after = String::new();
     loop {
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT model_id FROM pending_model_deletions WHERE model_id > ?
-             ORDER BY model_id LIMIT ?",
+        let entries: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT path, is_directory FROM pending_storage_deletions WHERE path > ?
+             ORDER BY path LIMIT ?",
         )
         .bind(&after)
         .bind(PAGE_SIZE)
         .fetch_all(&state.db)
         .await?;
-        if ids.is_empty() {
+        if entries.is_empty() {
             return Ok(());
         }
-        for id in ids {
-            clean_deleted_model(state, &id).await;
-            after = id;
+        for (path, is_directory) in entries {
+            clean_deleted_storage(state, &path, is_directory).await;
+            after = path;
         }
     }
 }
 
-async fn clean_deleted_model(state: &AppState, id: &str) {
-    match fs::remove_dir_all(state.files.join(id)).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => {
-            eprintln!("Could not remove deleted model {id}: {error}");
-            return;
-        }
+async fn clean_deleted_storage(state: &AppState, relative: &str, is_directory: bool) {
+    let path = state.files.join(relative);
+    let result = if is_directory {
+        fs::remove_dir_all(&path).await
+    } else {
+        remove_original(&path, FsPath::new(relative)).await
+    };
+    if let Err(error) = result
+        && error.kind() != ErrorKind::NotFound
+    {
+        eprintln!("Could not remove deleted storage {relative}: {error}");
+        return;
     }
-    if let Err(error) = sqlx::query("DELETE FROM pending_model_deletions WHERE model_id = ?")
-        .bind(id)
+    if let Err(error) = sqlx::query("DELETE FROM pending_storage_deletions WHERE path = ?")
+        .bind(relative)
         .execute(&state.db)
         .await
     {
-        eprintln!("Could not clear pending deletion for model {id}: {error}");
+        eprintln!("Could not clear pending storage deletion for {relative}: {error}");
     }
+}
+
+async fn remove_original(path: &FsPath, relative: &FsPath) -> std::io::Result<()> {
+    match fs::remove_file(path).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    // Appended originals live one level deeper. Remove the batch directory only
+    // if it is empty; the top-level model directory belongs to the model.
+    if relative.components().count() == 3
+        && let Some(batch) = path.parent()
+    {
+        match fs::remove_dir(batch).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 async fn model_files(id: &str, connection: &mut SqliteConnection) -> Result<Vec<ModelFile>> {
@@ -1037,8 +1112,7 @@ async fn write_upload_file(mut field: Field<'_>, path: PathBuf) -> Result<Upload
 
 pub async fn download(State(state): SharedState, Path(id): Path<i64>) -> Result<Response> {
     let (model_id, name, size, storage_path): (String, String, i64, String) = sqlx::query_as(
-        "SELECT model_id, name, size, COALESCE(storage_path, CAST(position AS TEXT))
-         FROM files WHERE id = ?",
+        &format!("SELECT model_id, name, size, {FILE_STORAGE_PATH} FROM files WHERE id = ?"),
     )
     .bind(id)
     .fetch_optional(&state.db)

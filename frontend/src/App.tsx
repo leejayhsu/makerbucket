@@ -924,14 +924,26 @@ function FilePreview({ file }: { file: ModelFile }) {
   );
 }
 
-function AppendFiles({ model, onSave }: { model: Model; onSave: (files: ModelFile[]) => void }) {
-  const [uploading, setUploading] = useState(false);
+function AppendFiles({
+  model,
+  uploading,
+  disabled,
+  onUploading,
+  onSave,
+}: {
+  model: Model;
+  uploading: boolean;
+  disabled: boolean;
+  onUploading: (uploading: boolean) => void;
+  onSave: (files: ModelFile[]) => void;
+}) {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const remaining = maxModelFiles - model.files.length;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (disabled) return;
     const form = event.currentTarget;
     const body = new FormData(form);
     const count = body.getAll("files").length;
@@ -942,7 +954,7 @@ function AppendFiles({ model, onSave }: { model: Model; onSave: (files: ModelFil
       return;
     }
 
-    setUploading(true);
+    onUploading(true);
     try {
       const { files } = await request<{ files: ModelFile[] }>(`/api/models/${model.id}/files`, {
         method: "POST",
@@ -954,7 +966,7 @@ function AppendFiles({ model, onSave }: { model: Model; onSave: (files: ModelFil
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Could not add files.");
     } finally {
-      setUploading(false);
+      onUploading(false);
     }
   }
 
@@ -969,10 +981,10 @@ function AppendFiles({ model, onSave }: { model: Model; onSave: (files: ModelFil
           }}
         >
           <UploadFilePicker
-            disabled={uploading}
+            disabled={disabled}
             help={`Add up to ${remaining} more ${remaining === 1 ? "file" : "files"} to this model.`}
           />
-          <Button variant="primary" type="submit" disabled={uploading}>
+          <Button variant="primary" type="submit" disabled={disabled}>
             {uploading ? "Adding files…" : "Add files"}
           </Button>
         </form>
@@ -992,10 +1004,34 @@ function AppendFiles({ model, onSave }: { model: Model; onSave: (files: ModelFil
 function ModelPage({ id }: { id: string }) {
   const { data, error, setData } = useResource<Model>(`/api/models/${id}`);
   const [selected, setSelected] = useState<number>();
-  const activeFile =
-    data?.files.find((file) => file.id === selected) ??
-    data?.files.find((file) => fileKind(file.name) === "3D") ??
-    data?.files[0];
+  const [fileChange, setFileChange] = useState<"append" | number>();
+  const [fileError, setFileError] = useState<{ id: number; message: string }>();
+  const [fileStatus, setFileStatus] = useState("");
+  const parts = data?.files.filter((file) => fileKind(file.name) === "3D") ?? [];
+  const onlyPartId = parts.length === 1 ? parts[0].id : undefined;
+  const activeFile = data?.files.find((file) => file.id === selected) ?? parts[0] ?? data?.files[0];
+
+  async function deleteFile(file: ModelFile) {
+    if (!window.confirm(`Permanently delete “${file.name}” from this model?`)) return;
+    setFileChange(file.id);
+    setFileError(undefined);
+    setFileStatus("");
+    try {
+      await checkedRequest(`/api/models/${id}/files/${file.id}`, { method: "DELETE" });
+      setData(
+        (current) =>
+          current && { ...current, files: current.files.filter((entry) => entry.id !== file.id) },
+      );
+      setFileStatus(`Deleted “${file.name}”.`);
+    } catch (failure) {
+      setFileError({
+        id: file.id,
+        message: failure instanceof Error ? failure.message : "Could not delete the file.",
+      });
+    } finally {
+      setFileChange(undefined);
+    }
+  }
 
   useEffect(() => {
     if (data) document.title = `${data.title} · Makerbucket`;
@@ -1033,6 +1069,7 @@ function ModelPage({ id }: { id: string }) {
           </div>
           <section className="panel parts-panel" aria-label="Files and attachments">
             <h2>Files and attachments</h2>
+            {fileStatus && <p role="status">{fileStatus}</p>}
             <ul>
               {data.files.map((file) => (
                 <li key={file.id} className="part">
@@ -1057,12 +1094,37 @@ function ModelPage({ id }: { id: string }) {
                     <a className="text-link" href={`/api/files/${file.id}`} download={file.name}>
                       Download
                     </a>
+                    <Button
+                      type="button"
+                      disabled={fileChange !== undefined || file.id === onlyPartId}
+                      aria-label={`Delete ${file.name}`}
+                      onClick={() => void deleteFile(file)}
+                    >
+                      {fileChange === file.id ? "Deleting…" : "Delete"}
+                    </Button>
                   </div>
+                  {file.id === onlyPartId && (
+                    <p className="field-help">Keep at least one 3D file.</p>
+                  )}
+                  {fileError?.id === file.id && (
+                    <p className="error" role="alert">
+                      {fileError.message}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>
             <AppendFiles
               model={data}
+              uploading={fileChange === "append"}
+              disabled={fileChange !== undefined}
+              onUploading={(uploading) => {
+                if (uploading) {
+                  setFileError(undefined);
+                  setFileStatus("");
+                }
+                setFileChange(uploading ? "append" : undefined);
+              }}
               onSave={(files) => setData((current) => current && { ...current, files })}
             />
           </section>

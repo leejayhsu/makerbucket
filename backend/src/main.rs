@@ -5,7 +5,7 @@ use axum::{
     Json, Router,
     extract::DefaultBodyLimit,
     handler::Handler,
-    routing::{get, get_service, post},
+    routing::{delete, get, get_service, post},
 };
 use library::AppState;
 use serde::Serialize;
@@ -39,7 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         files: config.library,
         upload_slots: Semaphore::new(2),
     };
-    library::resume_model_deletions(&state).await?;
+    library::resume_storage_deletions(&state).await?;
     let upload_limit = DefaultBodyLimit::max(256 * 1024 * 1024);
     let api = Router::new()
         .route("/health", get(|| async { Json(Health { status: "ok" }) }))
@@ -57,6 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/models/{id}/files",
             post(library::append_files.layer(upload_limit)),
         )
+        .route("/models/{id}/files/{file_id}", delete(library::delete_file))
         .route("/files/{id}", get(library::download))
         .route("/tags", get(library::list_tags).post(library::create_tag))
         .route(
