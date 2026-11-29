@@ -12,12 +12,15 @@ import {
   Textarea,
 } from "@fluxui-dev/react";
 import {
+  ArrowDownTrayIcon,
   Bars2Icon,
   FolderIcon,
+  HeartIcon,
   HomeIcon,
   MagnifyingGlassIcon,
-  StarIcon,
+  PencilSquareIcon,
   TagIcon,
+  TrashIcon,
   XMarkIcon,
 } from "@fluxui-dev/react/icons";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
@@ -335,7 +338,7 @@ function LibraryPage({
                   ) : favorites ? (
                     <>
                       <h2>No favorites yet</h2>
-                      <p>Open a model and choose Add to favorites to see it here.</p>
+                      <p>Open a model and select the heart to see it here.</p>
                     </>
                   ) : (
                     <>
@@ -1317,14 +1320,22 @@ function ModelDetails({
         }}
       />
       <div className="model-delete">
-        <Button type="button" disabled={busy} onClick={deleteModel}>
-          {deleting ? "Deleting…" : "Delete model"}
-        </Button>
         {deleteError && (
           <p className="error" role="alert">
             {deleteError}
           </p>
         )}
+        <Button
+          type="button"
+          variant="ghost"
+          color="red"
+          icon={TrashIcon}
+          iconVariant="outline"
+          tooltip="Delete model"
+          loading={deleting}
+          disabled={busy}
+          onClick={deleteModel}
+        />
       </div>
     </section>
   );
@@ -1545,14 +1556,22 @@ function ModelPage({ id }: { id: string }) {
           <div className="part-actions">
             <Button
               type="button"
+              variant="ghost"
+              color={data.favorite ? "red" : undefined}
+              icon={HeartIcon}
+              iconVariant={data.favorite ? "solid" : "outline"}
+              aria-pressed={data.favorite}
+              tooltip="Favorite"
               disabled={savingFavorite}
               onClick={() => void setFavorite(!data.favorite)}
-            >
-              {data.favorite ? "Remove from favorites" : "Add to favorites"}
-            </Button>
-            <a className="text-link" href="#model-details">
-              Edit details
-            </a>
+            />
+            <Button
+              href="#model-details"
+              variant="ghost"
+              icon={PencilSquareIcon}
+              iconVariant="outline"
+              tooltip="Edit details"
+            />
           </div>
         )}
         {favoriteError && (
@@ -1599,23 +1618,33 @@ function ModelPage({ id }: { id: string }) {
                   </div>
                   <div className="part-actions">
                     <Button
+                      className="w-24 shrink-0"
                       type="button"
                       aria-pressed={file.id === activeFile?.id}
+                      disabled={file.id === activeFile?.id}
                       onClick={() => setSelected(file.id)}
                     >
                       {file.id === activeFile?.id ? "Selected" : "Preview"}
                     </Button>
-                    <a className="text-link" href={`/api/files/${file.id}`} download={file.name}>
-                      Download
-                    </a>
+                    <Button
+                      href={`/api/files/${file.id}`}
+                      download={file.name}
+                      variant="ghost"
+                      icon={ArrowDownTrayIcon}
+                      iconVariant="outline"
+                      tooltip={`Download ${file.name}`}
+                    />
                     <Button
                       type="button"
+                      variant="ghost"
+                      color="red"
+                      icon={TrashIcon}
+                      iconVariant="outline"
+                      tooltip={`Delete ${file.name}`}
+                      loading={fileChange === file.id}
                       disabled={fileChange !== undefined || file.id === onlyPartId}
-                      aria-label={`Delete ${file.name}`}
                       onClick={() => void deleteFile(file)}
-                    >
-                      {fileChange === file.id ? "Deleting…" : "Delete"}
-                    </Button>
+                    />
                   </div>
                   {file.id === onlyPartId && (
                     <p className="field-help">Keep at least one 3D file.</p>
@@ -1665,7 +1694,7 @@ export function App() {
     },
     {
       label: "Favorites",
-      icon: StarIcon,
+      icon: HeartIcon,
       href: libraryUrl({ ...libraryFilters, favorites: true }),
       current: isLibrary && filters.favorites,
     },
