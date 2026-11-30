@@ -16,7 +16,8 @@ COPY --from=backend /build/backend/target/release/makerbucket /usr/local/bin/mak
 COPY --from=frontend /build/frontend/dist ./frontend/dist
 ENV MAKERBUCKET_CONFIG_DIR=/config \
     MAKERBUCKET_LIBRARY_DIR=/data/media/3d-print/makerbucket \
-    MAKERBUCKET_LISTEN=0.0.0.0:28473
+    MAKERBUCKET_LISTEN=0.0.0.0:28473 \
+    MAKERBUCKET_WEB_DIR=/app/frontend/dist
 USER 1000:1000
 EXPOSE 28473
 ENTRYPOINT ["/usr/local/bin/makerbucket"]

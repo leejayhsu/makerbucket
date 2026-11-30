@@ -1,6 +1,6 @@
 services:
   makerbucket:
-    build: .
+    image: "${MAKERBUCKET_IMAGE:?set the Makerbucket image and version tag}"
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
       - "${MAKERBUCKET_HOST_IP:-127.0.0.1}:${MAKERBUCKET_HOST_PORT:-28473}:28473"

@@ -76,13 +76,27 @@ The included [`compose.yaml`](compose.yaml) uses two host bind mounts, like Rada
 Create both host directories while the drive is mounted and give the configured UID and GID write access to each. Create a `.env` next to `compose.yaml`, for example:
 
 ```dotenv
+MAKERBUCKET_IMAGE=ghcr.io/leejayhsu/makerbucket:v1.0.0
 MAKERBUCKET_CONFIG_PATH=/docker/appdata/makerbucket
 MAKERBUCKET_LIBRARY_PATH=/mnt/hd1/data/media/3d-print/makerbucket
 PUID=1000
 PGID=1000
 ```
 
-Run `docker compose up -d --build` and open <http://127.0.0.1:28473>. To publish the port on your LAN, set `MAKERBUCKET_HOST_IP` to the server's LAN IP; use `MAKERBUCKET_HOST_PORT` to change the published port. The image listens on `0.0.0.0:28473` inside the container.
+Set `MAKERBUCKET_IMAGE` to a published version. Run `docker compose pull` followed by `docker compose up -d` and open <http://127.0.0.1:28473>. To upgrade, change the version tag in `.env` and repeat those commands. To publish the port on your LAN, set `MAKERBUCKET_HOST_IP` to the server's LAN IP; use `MAKERBUCKET_HOST_PORT` to change the published port. The image listens on `0.0.0.0:28473` inside the container.
+
+To run a local build instead, run `docker build -t makerbucket:local .` and `MAKERBUCKET_IMAGE=makerbucket:local docker compose up -d`.
+
+### Publish a container release
+
+Push a Git tag in the form `vX.Y.Z` from the commit you want to release:
+
+```sh
+git tag -a v1.0.1 -m "Release v1.0.1"
+git push origin v1.0.1
+```
+
+The [Publish container workflow](.github/workflows/container-release.yml) builds and checks the `linux/amd64` image, then pushes it to GitHub Container Registry with the exact Git tag. A GitHub Release entry is optional. New GHCR packages start private. For a private package, sign in on the home server with `docker login ghcr.io` using a GitHub personal access token (classic) with `read:packages`; a public package can be pulled without signing in.
 
 ### USB drives and boot
 
@@ -105,7 +119,7 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
-Build the image with `docker compose build` before enabling the service.
+Pull the configured image with `docker compose pull` before enabling the service.
 
 ### Move or back up an existing library
 

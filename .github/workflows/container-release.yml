@@ -1,0 +1,49 @@
+name: Publish container
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          docker build --pull \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --label "org.opencontainers.image.version=$GITHUB_REF_NAME" \
+            --tag "$image" .
+
+      - name: Smoke-test image
+        run: |
+          container=$(docker run --detach --publish 127.0.0.1::28473 \
+            --tmpfs /config:uid=1000,gid=1000,mode=0700 \
+            --tmpfs /data/media/3d-print/makerbucket:uid=1000,gid=1000,mode=0700 \
+            "$IMAGE")
+          trap 'docker logs "$container"; docker rm --force "$container" >/dev/null' EXIT
+          address=$(docker port "$container" 28473/tcp)
+          curl --fail --silent --show-error --max-time 5 \
+            --retry 10 --retry-connrefused "http://$address/api/health"
+          curl --fail --silent --show-error --max-time 5 "http://$address/" > "$RUNNER_TEMP/index.html"
+          grep --fixed-strings '<title>Makerbucket</title>' "$RUNNER_TEMP/index.html"
+
+      - name: Publish to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
