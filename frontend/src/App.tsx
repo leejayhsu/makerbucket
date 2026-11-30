@@ -207,11 +207,12 @@ function useResource<T>(url: string | null, version = 0) {
 function Upload() {
   const [files, setFiles] = useState<QueuedFile[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [readingFolder, setReadingFolder] = useState(false);
   const [error, setError] = useState("");
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (uploading || !files.length) return;
+    if (uploading || readingFolder || !files.length) return;
     setError("");
     setUploading(true);
     try {
@@ -244,7 +245,7 @@ function Upload() {
         />
         <UploadFilePicker
           allowFolder
-          disabled={uploading}
+          disabled={uploading || readingFolder}
           files={files}
           maxFiles={maxModelFiles}
           help={`Include at least one 3D file. Attach PNG, JPEG, WebP, GIF, TXT, or Markdown files. Up to ${maxModelFiles} files.`}
@@ -253,13 +254,19 @@ function Upload() {
             setError("");
           }}
           onError={setError}
+          onReadingFolderChange={setReadingFolder}
         />
+        {readingFolder && <p role="status">Reading folder…</p>}
         {error && (
           <p className="error" role="alert">
             {error}
           </p>
         )}
-        <Button type="submit" variant="primary" disabled={uploading || !files.length}>
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={uploading || readingFolder || !files.length}
+        >
           {uploading ? "Uploading…" : "Upload model"}
         </Button>
       </form>

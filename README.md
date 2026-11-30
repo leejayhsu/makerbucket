@@ -6,7 +6,7 @@ Makerbucket is a self-hosted 3D-print model library for a household, based on [T
 
 Name sorting compares digits by numeric value: `Part 2` comes before `Part 10` in ascending order, even across pages. Leading zeros do not change a number's value.
 
-Use **Browse folder** under **Add a model** to import one folder as one model. Makerbucket includes supported files from every subfolder, skips unsupported files, and uses the selected folder's name if you leave the model name blank. The file list shows paths relative to that folder, so two files named `bracket.stl` in different subfolders stay distinct.
+Under **Add a model**, drop one folder onto the file drop zone or select it with **Browse folder** to import it as one model. Makerbucket includes supported files from every subfolder, skips unsupported files, and uses the selected folder's name if you leave the model name blank. The file list shows paths relative to that folder, so two files named `bracket.stl` in different subfolders stay distinct.
 
 On a model page, use **Download all as ZIP** to save all parts and attachments together with their original bytes. The archive preserves subfolders from a folder upload and adds numbered suffixes when names would collide during extraction. Individual downloads still use the original filenames.
 
