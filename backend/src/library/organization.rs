@@ -1,6 +1,6 @@
 use super::{
     ApiError, Category, MAX_TAGS, MODEL_NOT_FOUND, ModelMetadata, Result, SELECT_METADATA,
-    SharedState, is_geometry, model_files, normalize_tags, require_same_origin,
+    SharedState, is_model_file, model_files, normalize_tags, require_same_origin,
 };
 use axum::{
     Json,
@@ -212,7 +212,7 @@ async fn organization_context(
     let filenames = model_files(id, connection)
         .await?
         .into_iter()
-        .filter(|file| is_geometry(&file.name))
+        .filter(|file| is_model_file(&file.name))
         .map(|file| file.name)
         .collect();
     let base = DraftBase {

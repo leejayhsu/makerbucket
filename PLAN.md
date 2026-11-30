@@ -8,7 +8,7 @@ Goal: run a lightweight 3D-print model library on the existing homeserver. A fam
 | --- | --- |
 | HTTP | One stable Rust binary using Tokio, Axum, and Tower HTTP. Serve `/api` and the Vite production build from the same origin. Use Vite's development proxy for local UI work. |
 | Data | SQLx with SQLite and versioned migrations. Enable foreign keys and use WAL and a small connection pool. Default native installs keep the database and files under one directory; Docker uses separate host bind mounts for config/database and originals. |
-| Library | One shared catalog. A model has a title, optional notes and category, zero or more tags, and one or more STL, 3MF, or STEP/STP files with optional picture and text attachments. Start with flat categories and use tags for cross-cutting groups. |
+| Library | One shared catalog. A model has a title, optional notes and category, zero or more tags, and one or more STL, 3MF, STEP/STP, or SolidCraft (`.sc`) files with optional picture and text attachments. Start with flat categories and use tags for cross-cutting groups. |
 | Originals | Store files on disk under generated keys. Retain their original names as metadata and stream uploads and downloads. |
 | Frontend | React 19+, TypeScript, Vite 8 with Rolldown, the official React plugin, Oxlint, Oxfmt, and Tailwind CSS 4.2+. Use `@fluxui-dev/react` and `FluxProvider` as described in the [Vite installation guide](https://fluxui.dev/react/docs/installation). |
 | 3D | Lazy-load Three.js and each format loader for interactive viewing. Tessellate STEP in a disposable browser worker with Open CASCADE WebAssembly. Serve persistent static card thumbnails from SQLite. |
@@ -29,6 +29,7 @@ Goal: run a lightweight 3D-print model library on the existing homeserver. A fam
 - [x] Upload one or more binary or ASCII STLs as one model and download the original bytes and filenames.
 - [x] Download a model's parts and attachments as one ZIP with portable, unique names. Build and serve one uncompressed ZIP at a time from a temporary file on the library filesystem, using fixed-size copy buffers and ZIP64 when needed. This uses temporary disk space roughly equal to the originals. Physical deletion waits for the copy to finish, then can proceed while the browser is still downloading.
 - [x] Verify mixed STL, 3MF, STEP, and STP uploads, original downloads, and rejection of mislabeled files.
+- [x] Store and download SolidCraft `.sc` designs, including models without a previewable export.
 - [x] Cap bytes per file and per request, file counts, and concurrent uploads. Stage uploads and drop staged files on request failure; publish each model and its files in one SQLite transaction.
 - [x] Build the upload, browse, and model detail pages with Flux components.
 - [x] Verify that a failed multi-file upload leaves no partial catalog entry or staged files, and that concurrent uploads do not overwrite originals.
@@ -55,7 +56,7 @@ Thingport's reference points are `frontend/src/components/media/ModelViewer/inde
 - [x] Prefer the first picture attachment within the preview limit on library cards, falling back to the 3D thumbnail if the picture is missing or fails to load.
 - [x] Let users choose an eligible picture as a shared card cover or switch back to automatic selection.
 
-Visible cards use existing PNG, JPEG, WebP, or GIF attachments up to 24 MiB. A manual cover references an existing attachment without changing file order; automatic selection uses the first eligible picture in file order. The browser decodes the original picture, so memory depends on its dimensions; cards remove the image when they leave the viewport and the app does not cache decoded photos. The 3D thumbnail uses the first 3D part up to 24 MiB and is stored as a 240 × 160 PNG of at most 256 KiB in SQLite. A Tokio worker sleeps when the durable queue is empty and launches one short-lived render process at a time using the same binary. A job times out after 35 seconds, and the render process has a 384 MiB virtual-memory limit on Linux. Failed jobs leave a placeholder or cover photo. Interactive viewing remains available through the browser's format loaders.
+Visible cards use existing PNG, JPEG, WebP, or GIF attachments up to 24 MiB. A manual cover references an existing attachment without changing file order; automatic selection uses the first eligible picture in file order. The browser decodes the original picture, so memory depends on its dimensions; cards remove the image when they leave the viewport and the app does not cache decoded photos. The 3D thumbnail uses the first STL, 3MF, or STEP/STP file if it is up to 24 MiB and is stored as a 240 × 160 PNG of at most 256 KiB in SQLite. A Tokio worker sleeps when the durable queue is empty and launches one short-lived render process at a time using the same binary. A job times out after 35 seconds, and the render process has a 384 MiB virtual-memory limit on Linux. Failed jobs leave a placeholder or cover photo. Interactive viewing remains available through the browser's format loaders.
 
 ### 4. Add AI-assisted organization
 

@@ -82,6 +82,7 @@ enum FileFormat {
     Stl,
     ThreeMf,
     Step,
+    SolidCraft,
     Png,
     Jpeg,
     Webp,
@@ -95,6 +96,7 @@ impl FileFormat {
             "stl" => Some(Self::Stl),
             "3mf" => Some(Self::ThreeMf),
             "step" | "stp" => Some(Self::Step),
+            "sc" => Some(Self::SolidCraft),
             "png" => Some(Self::Png),
             "jpg" | "jpeg" => Some(Self::Jpeg),
             "webp" => Some(Self::Webp),
@@ -104,8 +106,11 @@ impl FileFormat {
         }
     }
 
-    fn is_geometry(&self) -> bool {
-        matches!(self, Self::Stl | Self::ThreeMf | Self::Step)
+    fn is_model_file(&self) -> bool {
+        matches!(
+            self,
+            Self::Stl | Self::ThreeMf | Self::Step | Self::SolidCraft
+        )
     }
 
     fn content_type(&self) -> &'static str {
@@ -113,6 +118,7 @@ impl FileFormat {
             Self::Stl => "model/stl",
             Self::ThreeMf => "model/3mf",
             Self::Step => "model/step",
+            Self::SolidCraft => "application/octet-stream",
             Self::Png => "image/png",
             Self::Jpeg => "image/jpeg",
             Self::Webp => "image/webp",
@@ -140,6 +146,15 @@ impl FileFormat {
                 .unwrap_or(prefix)
                 .trim_ascii_start()
                 .starts_with(b"ISO-10303-21;"),
+            // SolidCraft saves either a ZIP container or a plain JSON design.
+            Self::SolidCraft => {
+                prefix.starts_with(b"PK\x03\x04")
+                    || prefix
+                        .strip_prefix(b"\xef\xbb\xbf")
+                        .unwrap_or(prefix)
+                        .trim_ascii_start()
+                        .starts_with(b"{")
+            }
             Self::Png => prefix.starts_with(b"\x89PNG\r\n\x1a\n"),
             Self::Jpeg => prefix.starts_with(b"\xff\xd8\xff"),
             Self::Webp => prefix.starts_with(b"RIFF") && prefix.get(8..12) == Some(b"WEBP"),
@@ -998,10 +1013,10 @@ pub async fn delete_file(
         .iter()
         .find(|file| file.id == file_id)
         .ok_or(FILE_NOT_FOUND)?;
-    if is_geometry(&target.name)
+    if is_model_file(&target.name)
         && !files
             .iter()
-            .any(|file| file.id != file_id && is_geometry(&file.name))
+            .any(|file| file.id != file_id && is_model_file(&file.name))
     {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -1028,8 +1043,8 @@ pub async fn delete_file(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn is_geometry(name: &str) -> bool {
-    FileFormat::from_name(name).is_some_and(|format| format.is_geometry())
+fn is_model_file(name: &str) -> bool {
+    FileFormat::from_name(name).is_some_and(|format| format.is_model_file())
 }
 
 async fn queue_storage_deletion<'e>(
@@ -1291,9 +1306,9 @@ pub async fn upload(
     let (mut title, received) = receive_upload(form, directory.path(), true).await?;
     let first = received
         .iter()
-        .find(|file| file.format.is_geometry())
+        .find(|file| file.format.is_model_file())
         .ok_or(ApiError::bad_request(
-            "Include at least one STL, 3MF, STEP, or STP file.",
+            "Include at least one STL, 3MF, STEP, STP, or SolidCraft (.sc) file.",
         ))?;
     if title.is_empty() {
         title = first
@@ -1380,6 +1395,7 @@ pub async fn append_files(
         received,
     )
     .await?;
+    thumbnails::enqueue(&mut transaction, &id).await?;
     let files = model_files(&id, &mut transaction).await?;
     directory.commit(transaction).await?;
     Ok((StatusCode::CREATED, Json(ModelFiles { files })))
@@ -1897,7 +1913,7 @@ async fn write_upload_file(
         return Err(ApiError::bad_request("Choose files with valid filenames."));
     }
     let format = FileFormat::from_name(name).ok_or(ApiError::bad_request(
-        "Choose STL, 3MF, STEP, STP, PNG, JPEG, WebP, GIF, TXT, or Markdown files.",
+        "Choose STL, 3MF, STEP, STP, SolidCraft (.sc), PNG, JPEG, WebP, GIF, TXT, or Markdown files.",
     ))?;
     let name = name.to_owned();
 

@@ -229,7 +229,9 @@ function Upload() {
   return (
     <aside className="panel upload-panel">
       <h2>Add a model</h2>
-      <p>Group STL, 3MF, and STEP parts with pictures and notes in a single model.</p>
+      <p>
+        Group STL, 3MF, STEP, and SolidCraft (.sc) files with pictures and notes in a single model.
+      </p>
       <form onSubmit={submit}>
         <label htmlFor="title">
           Model name <span>(optional)</span>
@@ -2256,6 +2258,7 @@ function ModelDetails({
 
 function fileKind(name: string) {
   if (/\.(stl|3mf|step|stp)$/i.test(name)) return "3D";
+  if (/\.sc$/i.test(name)) return "SolidCraft";
   if (/\.(txt|md)$/i.test(name)) return "Text";
   return "Image";
 }
@@ -2295,6 +2298,14 @@ function FilePreview({ file }: { file: ModelFile }) {
   const url = `/api/files/${file.id}`;
   const limit = kind === "Text" ? 256 * 1024 : previewByteLimit;
 
+  if (kind === "SolidCraft") {
+    return (
+      <p className="panel">
+        Download the original file to open it in SolidCraft. Add an STL, 3MF, or STEP export to
+        preview the design here.
+      </p>
+    );
+  }
   if (file.size > limit) {
     return (
       <p className="panel">
@@ -2432,7 +2443,8 @@ function ModelPage({ id }: { id: string }) {
   const deleteFileButton = useRef<HTMLButtonElement>(null);
   const [fileError, setFileError] = useState<{ id: number; message: string }>();
   const [fileStatus, setFileStatus] = useState("");
-  const parts = data?.files.filter((file) => fileKind(file.name) === "3D") ?? [];
+  const parts =
+    data?.files.filter((file) => ["3D", "SolidCraft"].includes(fileKind(file.name))) ?? [];
   const eligiblePictures =
     data?.files.filter(
       (file) => fileKind(file.name) === "Image" && file.size <= previewByteLimit,
@@ -2448,7 +2460,11 @@ function ModelPage({ id }: { id: string }) {
   });
   const manualCover = coverPictures.find((file) => file.id === data?.cover_file_id);
   const onlyPartId = parts.length === 1 ? parts[0].id : undefined;
-  const activeFile = data?.files.find((file) => file.id === selected) ?? parts[0] ?? data?.files[0];
+  const activeFile =
+    data?.files.find((file) => file.id === selected) ??
+    parts.find((file) => fileKind(file.name) === "3D") ??
+    parts[0] ??
+    data?.files[0];
   const editingTitle = titleDraft !== undefined;
   const locked = applying || deleting;
   const metadataBusy = locked || metadataWrites > 0;
@@ -2847,15 +2863,17 @@ function ModelPage({ id }: { id: string }) {
                     </span>
                   </div>
                   <div className="part-actions">
-                    <Button
-                      className="w-24 shrink-0"
-                      type="button"
-                      aria-pressed={file.id === activeFile?.id}
-                      disabled={file.id === activeFile?.id}
-                      onClick={() => setSelected(file.id)}
-                    >
-                      {file.id === activeFile?.id ? "Selected" : "Preview"}
-                    </Button>
+                    {fileKind(file.name) !== "SolidCraft" && (
+                      <Button
+                        className="w-24 shrink-0"
+                        type="button"
+                        aria-pressed={file.id === activeFile?.id}
+                        disabled={file.id === activeFile?.id}
+                        onClick={() => setSelected(file.id)}
+                      >
+                        {file.id === activeFile?.id ? "Selected" : "Preview"}
+                      </Button>
+                    )}
                     <Button
                       href={`/api/files/${file.id}`}
                       download={file.name}

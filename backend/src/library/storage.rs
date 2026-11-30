@@ -16,13 +16,13 @@ pub struct StorageUsage {
 }
 
 pub async fn usage(State(state): SharedState) -> Result<Json<StorageUsage>> {
-    // Classify by the same extensions as the library's geometry previews.
     // The files table tracks original sizes, not filesystem allocation.
     let (file_count, logical_bytes, geometry_count, geometry_bytes): (i64, i64, i64, i64) =
         sqlx::query_as(
             "WITH originals AS (
                  SELECT size, lower(name) GLOB '*.stl' OR lower(name) GLOB '*.3mf'
-                     OR lower(name) GLOB '*.step' OR lower(name) GLOB '*.stp' AS is_geometry
+                     OR lower(name) GLOB '*.step' OR lower(name) GLOB '*.stp'
+                     OR lower(name) GLOB '*.sc' AS is_geometry
                  FROM files
              )
              SELECT COUNT(*), COALESCE(SUM(size), 0),

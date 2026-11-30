@@ -2,7 +2,17 @@ import { Button } from "@fluxui-dev/react";
 import { ArrowUpTrayIcon, XMarkIcon } from "@fluxui-dev/react/icons";
 import { useId, useRef, useState } from "react";
 
-const acceptedExtensions = ".stl,.3mf,.step,.stp,.png,.jpg,.jpeg,.webp,.gif,.txt,.md";
+const modelExtensions = new Set([".stl", ".3mf", ".step", ".stp", ".sc"]);
+const acceptedExtensions = [
+  ...modelExtensions,
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".txt",
+  ".md",
+].join(",");
 const supportedExtensions = new Set(acceptedExtensions.split(","));
 
 export type QueuedFile = { id: number; file: File; folder?: { root: string; path: string } };
@@ -83,7 +93,7 @@ export function UploadFilePicker({
         );
         return;
       }
-      hasPart ||= /\.(stl|3mf|step|stp)$/i.test(file.name);
+      hasPart ||= modelExtensions.has(extension);
       entries.push({
         id: nextId.current++,
         file,
@@ -91,7 +101,7 @@ export function UploadFilePicker({
       });
     }
     if (!hasPart) {
-      onError("Choose a folder with at least one STL, 3MF, STEP, or STP file.");
+      onError("Choose a folder with at least one STL, 3MF, STEP, STP, or SolidCraft (.sc) file.");
       return;
     }
     setSkippedFiles(incoming.length - entries.length);

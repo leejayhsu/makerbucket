@@ -2,7 +2,7 @@
 
 Makerbucket is a self-hosted 3D-print model library for a household, based on [Thingport](https://github.com/TautvydasDerzinskas/Thingport). Everyone on the household network shares one library.
 
-**Status:** Working prototype. Upload STL, 3MF, STEP, and STP files together in one model, with optional PNG, JPEG, WebP, GIF, TXT, and Markdown attachments. Use **Add files** on a model page to append more parts or attachments. Edit model names and notes, assign one category and multiple tags, preview parts and attachments, and download originals. Search by name, notes, filename, tag, or category; filter by tag or category; and sort by name or date added. Use **Tags** and **Categories** to manage and browse the shared labels. See the [project checklist](PLAN.md) for what’s next.
+**Status:** Working prototype. Upload STL, 3MF, STEP/STP, and SolidCraft (`.sc`) files together in one model, with optional PNG, JPEG, WebP, GIF, TXT, and Markdown attachments. Use **Add files** on a model page to append more parts or attachments. Edit model names and notes, assign one category and multiple tags, preview supported parts and attachments, and download originals. Search by name, notes, filename, tag, or category; filter by tag or category; and sort by name or date added. Use **Tags** and **Categories** to manage and browse the shared labels. See the [project checklist](PLAN.md) for what’s next.
 
 Name sorting compares digits by numeric value: `Part 2` comes before `Part 10` in ascending order, even across pages. Leading zeros do not change a number's value.
 
@@ -129,9 +129,9 @@ For a complete backup, stop Makerbucket and copy both directories together (or c
 
 ## Scope
 
-The Three.js viewer supports orbit, pan, zoom, and reset. It handles binary and ASCII STL, standard 3MF models, and STEP/STP geometry. STEP tessellation in the viewer runs in a browser worker and loads WebAssembly only when needed.
+The Three.js viewer supports orbit, pan, zoom, and reset. It handles binary and ASCII STL, standard 3MF models, and STEP/STP geometry. STEP tessellation in the viewer runs in a browser worker and loads WebAssembly only when needed. A model can contain just a SolidCraft `.sc` file. Download it to reopen the original design in SolidCraft, and add an STL, 3MF, or STEP export if you want a preview in Makerbucket.
 
-Library cards load static images as they scroll into view. **Photos first** shows the chosen cover or the first eligible PNG, JPEG, WebP, or GIF attachment, with a thumbnail of the first 3D part as fallback. **3D renders first** reverses that preference. The choice is saved in this browser. Makerbucket generates thumbnails one at a time in the background after upload and for existing models on upgrade. Thumbnails are saved in SQLite and shared across devices. Files over 24 MiB and models too complex or unsupported for thumbnail rendering show a cover or placeholder. Originals remain downloadable.
+Library cards load static images as they scroll into view. **Photos first** shows the chosen cover or the first eligible PNG, JPEG, WebP, or GIF attachment, with a thumbnail of the first STL, 3MF, or STEP/STP file as fallback. **3D renders first** reverses that preference. The choice is saved in this browser. Makerbucket generates thumbnails one at a time in the background after upload and for existing models on upgrade. Thumbnails are saved in SQLite and shared across devices. Files over 24 MiB and models too complex or unsupported for thumbnail rendering show a cover or placeholder. Originals remain downloadable.
 
 Makerbucket has no accounts or sign-in. Website import and playlist syncing, OpenSCAD, mesh editing, and AI-assisted design are outside the project scope.
 
