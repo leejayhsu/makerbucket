@@ -159,8 +159,21 @@ export function UploadFilePicker({
         }}
         onDrop={(event) => {
           setDragging(false);
-          if (!event.dataTransfer.files.length) return;
+          if (!event.dataTransfer.types.includes("Files")) return;
           event.preventDefault();
+          if (disabled) return;
+          if (
+            Array.from(event.dataTransfer.items).some(
+              (item) => item.kind === "file" && item.webkitGetAsEntry?.()?.isDirectory,
+            )
+          ) {
+            onError(
+              canBrowseFolder
+                ? "Use Browse folder to add a folder, or drop the individual files here."
+                : "Open the folder and drop the individual files here.",
+            );
+            return;
+          }
           addFiles(event.dataTransfer.files);
         }}
       >
